@@ -8,9 +8,17 @@ import {
   type WorkloadLine,
 } from "./engine";
 import { ALL_MODEL_IDS, MODEL_PRICING, type ModelId } from "./pricing";
-import { MODEL_TIERS, PROVISIONAL_TIER_MODEL_IDS, getModelTier } from "./tiers";
+import {
+  MINIMUM_TIER_BY_TASK,
+  MODEL_TIERS,
+  UNRATED_MODEL_IDS,
+  getMaxAllowedTier,
+  getModelTier,
+  isRatedModel,
+  modelMeetsQuality,
+} from "./tiers";
 
-describe("pricing catalog and provisional tiers integrity", () => {
+describe("pricing catalog and MODEL_TIERS.md alignment", () => {
   it("keeps verified=false for every TO VERIFY price and leaves missing prices undefined", () => {
     // Verified Google models (checked 2026-12-22)
     expect(MODEL_PRICING["gemini-4-carbon"].verified).toBe(true);
@@ -35,18 +43,67 @@ describe("pricing catalog and provisional tiers integrity", () => {
     expect(MODEL_PRICING["llama-3.1-8b-instant"].cache).toBeUndefined();
   });
 
-  it("assigns a provisional quality tier (1..3) to every model in MODEL_PRICING", () => {
+  it("matches every model tier and status from MODEL_TIERS.md", () => {
     for (const modelId of ALL_MODEL_IDS) {
-      const entry = MODEL_TIERS[modelId];
-      expect(entry).toBeDefined();
-      expect([1, 2, 3]).toContain(entry.overallTier);
-      expect(entry.provisional).toBe(true);
+      expect(MODEL_TIERS[modelId]).toBeDefined();
     }
-    expect(PROVISIONAL_TIER_MODEL_IDS.length).toBe(ALL_MODEL_IDS.length);
 
-    // DeepSeek has no mid-tier model
-    expect(getModelTier("deepseek-v4-pro")).toBe(1);
-    expect(getModelTier("deepseek-flash")).toBe(3);
+    // Tier 1 (>= 55)
+    expect(getModelTier("gpt-6.3-astra")).toBe(1);
+    expect(getModelTier("gemini-4-carbon")).toBe(1);
+    expect(getModelTier("claude-opus-5-5")).toBe(1);
+    expect(getModelTier("gpt-6.2-sol")).toBe(1);
+
+    // Tier 2 (35-54)
+    expect(getModelTier("claude-sonnet-5-5")).toBe(2);
+    expect(getModelTier("deepseek-flash")).toBe(2);
+    expect(getModelTier("claude-haiku-5-5")).toBe(2);
+
+    // Tier 3 (20-34)
+    expect(getModelTier("gpt-6-luna")).toBe(3);
+    expect(getModelTier("mistral-large-4")).toBe(3);
+    expect(getModelTier("deepseek-v4-pro")).toBe(3);
+    expect(MODEL_TIERS["deepseek-v4-pro"].provisional).toBe(true);
+    expect(MODEL_TIERS["claude-opus-5-5"].provisional).toBe(false);
+
+    // Not recommended => unrated
+    expect(getModelTier("mistral-medium-3.5")).toBe("unrated");
+    expect(MODEL_TIERS["mistral-medium-3.5"].status).toBe("not_recommended");
+    expect(isRatedModel("mistral-medium-3.5")).toBe(false);
+
+    // Not yet sourced => unrated
+    expect(getModelTier("gemini-helium")).toBe("unrated");
+    expect(MODEL_TIERS["gemini-helium"].status).toBe("unsourced");
+    expect(getModelTier("gemini-3.5-flash-lite")).toBe("unrated");
+    expect(getModelTier("ministral-3-3b")).toBe("unrated");
+    expect(UNRATED_MODEL_IDS).toContain("mistral-medium-3.5");
+    expect(UNRATED_MODEL_IDS).toContain("gemini-helium");
+    expect(UNRATED_MODEL_IDS).toContain("llama-3.1-8b-instant");
+  });
+
+  it("encodes the exact minimum tier table by task type and quality requirement", () => {
+    expect(MINIMUM_TIER_BY_TASK).toEqual({
+      chat: { must_stay_frontier: 1, good_enough: 2, cheapest: 3 },
+      classification: { must_stay_frontier: 1, good_enough: 3, cheapest: 3 },
+      summarisation: { must_stay_frontier: 1, good_enough: 2, cheapest: 3 },
+      code: { must_stay_frontier: 1, good_enough: 2, cheapest: 2 },
+      rag: { must_stay_frontier: 1, good_enough: 2, cheapest: 3 },
+      agentic: { must_stay_frontier: 1, good_enough: 2, cheapest: 2 },
+    });
+
+    expect(getMaxAllowedTier("good_enough", "classification")).toBe(3);
+    expect(getMaxAllowedTier("cheapest", "code")).toBe(2);
+    expect(getMaxAllowedTier("cheapest", "agentic")).toBe(2);
+
+    // Tier 3 qualifies for classification/good_enough but NOT code/cheapest
+    expect(modelMeetsQuality("gpt-6-luna", "good_enough", "classification")).toBe(true);
+    expect(modelMeetsQuality("gpt-6-luna", "cheapest", "code")).toBe(false);
+    expect(modelMeetsQuality("gpt-6-luna", "cheapest", "agentic")).toBe(false);
+
+    // Unrated models never meet quality for replacement recommendations
+    expect(modelMeetsQuality("mistral-medium-3.5", "cheapest", "classification")).toBe(false);
+    expect(modelMeetsQuality("gemini-helium", "cheapest", "chat")).toBe(false);
+    expect(modelMeetsQuality("llama-3.1-8b-instant", "cheapest", "chat")).toBe(false);
   });
 });
 
@@ -61,7 +118,6 @@ describe("baseline monthly cost engine (Stage 1)", () => {
       outputTokensPerRequest: 200,
     });
 
-    // Input: 200M * $0.10/M = $20.00; Output: 40M * $0.50/M = $20.00
     expect(result.pricingTier).toBe("standard");
     expect(result.totalInputTokens).toBe(200_000_000);
     expect(result.totalOutputTokens).toBe(40_000_000);
@@ -80,7 +136,6 @@ describe("baseline monthly cost engine (Stage 1)", () => {
       outputTokensPerRequest: 500,
     });
 
-    // Input: 100M * $2.00/M = $200.00; Output: 20M * $10.00/M = $200.00
     expect(sonnet.pricingTier).toBe("standard");
     expect(sonnet.inputCost).toBeCloseTo(200, 10);
     expect(sonnet.outputCost).toBeCloseTo(200, 10);
@@ -94,7 +149,6 @@ describe("baseline monthly cost engine (Stage 1)", () => {
       outputTokensPerRequest: 1_000,
     });
 
-    // Input: 40M * $4.00/M = $160.00; Output: 10M * $20.00/M = $200.00
     expect(opus.pricingTier).toBe("standard");
     expect(opus.inputCost).toBeCloseTo(160, 10);
     expect(opus.outputCost).toBeCloseTo(200, 10);
@@ -281,12 +335,10 @@ describe("optimization cost engine (Stage 2)", () => {
       }
     );
 
-    // Baseline on Opus 5.5:
-    //   input: 100M * $4.00 = $400; output: 20M * $20.00 = $400; total = $800
+    // Baseline on Opus 5.5: $400 in + $400 out = $800
     expect(result.baselineMonthlyCost).toBeCloseTo(800, 10);
 
-    // Step (a): Downgrade 100% to Haiku 5.5 ($20) beats routing (40% easy -> $488)
-    //   downgradeSaving = $800 - $20 = $780; routingSaving = $0 (mutually exclusive!)
+    // Step (a): Downgrade 100% to Haiku 5.5 (tier 2, $20)
     expect(result.modelStrategy).toBe("downgrade");
     expect(result.primaryModelId).toBe("claude-haiku-5-5");
     expect(result.savings.downgrade).toBeCloseTo(780, 10);
@@ -295,12 +347,12 @@ describe("optimization cost engine (Stage 2)", () => {
 
     // Step (b): Prompt caching on HAIKU 5.5 (NOT Opus 5.5!):
     //   effective cache rate = 0.9 * $0.01 + 0.1 * $0.125 = $0.0215 / M
-    //   50M prefix tokens * ($0.10 - $0.0215) = $3.925 (NOT 50M * ($4 - $0.2)!)
+    //   50M prefix tokens * ($0.10 - $0.0215) = $3.925
     expect(result.savings.caching).toBeCloseTo(3.925, 10);
     expect(result.savings.caching).toBeLessThan(result.costAfterModelStrategy);
     expect(result.costAfterCaching).toBeCloseTo(16.075, 10);
 
-    // Step (c): Batch pricing on POST-CACHING cost ($16.075), NOT pre-cache ($20):
+    // Step (c): Batch pricing on POST-CACHING cost ($16.075):
     //   $16.075 * 0.4 * 0.5 = $3.215
     expect(result.savings.batch).toBeCloseTo(3.215, 10);
     expect(result.optimizedMonthlyCost).toBeCloseTo(12.86, 10);
@@ -325,30 +377,140 @@ describe("optimization cost engine (Stage 2)", () => {
     ).toBeCloseTo(sumListSavings + result.savings.committedCapacity, 10);
   });
 
-  it("picks routing over downgrade when quality must stay tier 2 (good_enough) and easy traffic goes to tier 3", () => {
+  it("picks routing over downgrade for chat/good_enough when a rated tier 3 model handles easy traffic", () => {
     const result = optimizeWorkloadLine(
       {
-        id: "ticket-classify",
+        id: "support-chat",
         modelId: "claude-sonnet-5-5",
         requestsPerMonth: 100_000,
-        inputTokensPerRequest: 1_000, // 100M in -> $200 on Sonnet, $10 on Haiku
-        outputTokensPerRequest: 200, // 20M out -> $200 on Sonnet, $10 on Haiku
-        taskType: "classification", // default 70% easy share
-        qualityRequirement: "good_enough", // max tier 2 -> Sonnet cannot downgrade to Haiku (tier 3)
+        inputTokensPerRequest: 1_000, // 100M in -> $200 on Sonnet, $10 on GPT-6 Luna
+        outputTokensPerRequest: 200, // 20M out -> $200 on Sonnet, $10 on GPT-6 Luna
+        taskType: "chat", // default 40% easy share; good_enough allows max tier 2
+        qualityRequirement: "good_enough",
       },
       {
-        allowedModelIds: ["claude-sonnet-5-5", "claude-haiku-5-5"],
+        allowedModelIds: ["claude-sonnet-5-5", "gpt-6-luna"],
       }
     );
 
-    // Baseline: $400. Downgrade within tier<=2 stays on Sonnet ($0 saving).
-    // Routing 70% to Haiku ($20 * 0.7 = $14) + 30% on Sonnet ($400 * 0.3 = $120) = $134
+    // Baseline: $400. Full downgrade stays on Sonnet ($0).
+    // Routing 40% to GPT-6 Luna ($20 * 0.4 = $8) + 60% on Sonnet ($400 * 0.6 = $240) = $248
     expect(result.modelStrategy).toBe("routing");
     expect(result.primaryModelId).toBe("claude-sonnet-5-5");
-    expect(result.routedModelId).toBe("claude-haiku-5-5");
+    expect(result.routedModelId).toBe("gpt-6-luna");
     expect(result.savings.downgrade).toBe(0);
-    expect(result.savings.routing).toBeCloseTo(266, 10);
-    expect(result.optimizedMonthlyCost).toBeCloseTo(134, 10);
+    expect(result.savings.routing).toBeCloseTo(152, 10);
+    expect(result.optimizedMonthlyCost).toBeCloseTo(248, 10);
+  });
+
+  it("never downgrades or routes to tier 3 for code and agentic tasks", () => {
+    const codeResult = optimizeWorkloadLine(
+      {
+        id: "code-gen",
+        modelId: "claude-sonnet-5-5",
+        requestsPerMonth: 10_000,
+        inputTokensPerRequest: 1_000,
+        outputTokensPerRequest: 500,
+        taskType: "code",
+        qualityRequirement: "cheapest", // still requires tier <= 2 for code
+      },
+      {
+        allowedModelIds: ["claude-sonnet-5-5", "gpt-6-luna", "mistral-large-4"],
+      }
+    );
+
+    expect(codeResult.modelStrategy).toBe("none");
+    expect(codeResult.primaryModelId).toBe("claude-sonnet-5-5");
+    expect(codeResult.routedModelId).toBeUndefined();
+
+    const agenticResult = optimizeWorkloadLine(
+      {
+        id: "agent-loop",
+        modelId: "claude-sonnet-5-5",
+        requestsPerMonth: 10_000,
+        inputTokensPerRequest: 1_000,
+        outputTokensPerRequest: 500,
+        taskType: "agentic",
+        qualityRequirement: "cheapest", // still requires tier <= 2 for agentic
+      },
+      {
+        allowedModelIds: ["claude-sonnet-5-5", "gpt-6-luna"],
+      }
+    );
+
+    expect(agenticResult.modelStrategy).toBe("none");
+    expect(agenticResult.primaryModelId).toBe("claude-sonnet-5-5");
+    expect(agenticResult.routedModelId).toBeUndefined();
+  });
+
+  it("allows tier 3 downgrade for classification when quality is good_enough", () => {
+    const result = optimizeWorkloadLine(
+      {
+        id: "classify-good-enough",
+        modelId: "claude-sonnet-5-5",
+        requestsPerMonth: 10_000,
+        inputTokensPerRequest: 1_000,
+        outputTokensPerRequest: 200,
+        taskType: "classification",
+        qualityRequirement: "good_enough", // min tier 3 per MODEL_TIERS.md
+      },
+      {
+        allowedModelIds: ["claude-sonnet-5-5", "gpt-6-luna"],
+      }
+    );
+
+    expect(result.modelStrategy).toBe("downgrade");
+    expect(result.primaryModelId).toBe("gpt-6-luna");
+    expect(result.savings.downgrade).toBeGreaterThan(0);
+  });
+
+  it("never recommends unrated (unsourced or not-recommended) models as replacements", () => {
+    // Even though Llama 3.1 8B ($0.05/$0.08) and Ministral 3 3B ($0.10/$0.10) are
+    // cheaper than Haiku/Sonnet, they are unrated and must be excluded.
+    const result = optimizeWorkloadLine(
+      {
+        id: "exclude-unrated",
+        modelId: "claude-opus-5-5",
+        requestsPerMonth: 10_000,
+        inputTokensPerRequest: 1_000,
+        outputTokensPerRequest: 500,
+        taskType: "chat",
+        qualityRequirement: "cheapest",
+      },
+      {
+        allowedModelIds: [
+          "claude-opus-5-5",
+          "claude-sonnet-5-5",
+          "llama-3.1-8b-instant",
+          "ministral-3-3b",
+          "mistral-medium-3.5",
+          "gemini-helium",
+        ],
+      }
+    );
+
+    expect(result.modelStrategy).toBe("downgrade");
+    expect(result.primaryModelId).toBe("claude-sonnet-5-5");
+    expect(result.routedModelId).toBeUndefined();
+
+    // Unrated model can still be used as the *current* model (baseline calculated)
+    const currentUnrated = optimizeWorkloadLine(
+      {
+        id: "current-unrated",
+        modelId: "mistral-medium-3.5",
+        requestsPerMonth: 10_000,
+        inputTokensPerRequest: 1_000,
+        outputTokensPerRequest: 500,
+        taskType: "chat",
+        qualityRequirement: "good_enough",
+      },
+      {
+        allowedModelIds: ["mistral-medium-3.5", "claude-haiku-5-5"],
+      }
+    );
+    expect(currentUnrated.baselineMonthlyCost).toBeCloseTo(52.5, 10);
+    expect(currentUnrated.modelStrategy).toBe("downgrade");
+    expect(currentUnrated.primaryModelId).toBe("claude-haiku-5-5");
   });
 
   it("does not route away when qualityRequirement is must_stay_frontier", () => {
@@ -385,12 +547,18 @@ describe("optimization cost engine (Stage 2)", () => {
         qualityRequirement: "must_stay_frontier",
       },
       {
-        allowedModelIds: ["claude-opus-5-5", "gemini-4-carbon", "deepseek-v4-pro"],
+        allowedModelIds: [
+          "claude-opus-5-5",
+          "gemini-4-carbon",
+          "gpt-6.2-sol",
+          "deepseek-v4-pro",
+        ],
       }
     );
 
+    // deepseek-v4-pro is tier 3 now, so gpt-6.2-sol ($2/$10, tier 1) wins.
     expect(result.modelStrategy).toBe("downgrade");
-    expect(result.primaryModelId).toBe("deepseek-v4-pro");
+    expect(result.primaryModelId).toBe("gpt-6.2-sol");
     expect(result.savings.downgrade).toBeGreaterThan(0);
     expect(result.savings.routing).toBe(0);
   });
@@ -401,10 +569,10 @@ describe("optimization cost engine (Stage 2)", () => {
         id: "gemini-rag",
         modelId: "gemini-4-carbon",
         requestsPerMonth: 10_000,
-        inputTokensPerRequest: 10_000, // 100M in ($400)
-        outputTokensPerRequest: 500, // 5M out ($100)
+        inputTokensPerRequest: 10_000,
+        outputTokensPerRequest: 500,
         qualityRequirement: "must_stay_frontier",
-        repeatedPrefixShare: 0.6, // 60M prefix tokens cached at $0.20 vs $4.00
+        repeatedPrefixShare: 0.6,
         batchableShare: 0,
       },
       {
@@ -412,7 +580,6 @@ describe("optimization cost engine (Stage 2)", () => {
       }
     );
 
-    // 60M * ($4.00 - $0.20) = $228.00
     expect(gemini.savings.caching).toBeCloseTo(228, 10);
     expect(gemini.optimizedMonthlyCost).toBeCloseTo(272, 10);
 
@@ -421,7 +588,7 @@ describe("optimization cost engine (Stage 2)", () => {
         id: "haiku-long-ctx",
         modelId: "claude-haiku-5-5",
         requestsPerMonth: 100,
-        inputTokensPerRequest: 120_000, // triggers long_context tier
+        inputTokensPerRequest: 120_000,
         outputTokensPerRequest: 1_000,
         qualityRequirement: "cheapest",
         repeatedPrefixShare: 0.5,
@@ -445,7 +612,7 @@ describe("optimization cost engine (Stage 2)", () => {
         requestsPerMonth: 10_000,
         inputTokensPerRequest: 1_000,
         outputTokensPerRequest: 500,
-        qualityRequirement: "must_stay_frontier",
+        qualityRequirement: "cheapest",
         batchableShare: 1.0,
       },
       {

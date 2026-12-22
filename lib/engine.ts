@@ -12,6 +12,7 @@ import {
   modelMeetsQuality,
   type QualityRequirement,
   type QualityTier,
+  type RatedQualityTier,
   type TaskType,
 } from "./tiers";
 
@@ -317,8 +318,8 @@ function computeSegmentCosts(
 }
 
 function compareByCostThenQuality(
-  a: { modelId: ModelId; cost: number; tier: QualityTier },
-  b: { modelId: ModelId; cost: number; tier: QualityTier },
+  a: { modelId: ModelId; cost: number; tier: RatedQualityTier },
+  b: { modelId: ModelId; cost: number; tier: RatedQualityTier },
   currentModelId: ModelId
 ): number {
   if (Math.abs(a.cost - b.cost) > 1e-12) {
@@ -369,7 +370,7 @@ export function optimizeWorkloadLine(
   const currentModel = getModelPricing(line.modelId);
   const baseCost = baseline.monthlyCost;
   const allowedIds = options.allowedModelIds ?? ALL_MODEL_IDS;
-  const maxAllowedTier = getMaxAllowedTier(qualityRequirement);
+  const maxAllowedTier = getMaxAllowedTier(qualityRequirement, taskType);
 
   const assumptions: string[] = [...baseline.assumptions];
 
@@ -384,19 +385,26 @@ export function optimizeWorkloadLine(
   }
 
   // ---- Step (a.1): Evaluate full model downgrade ----
+  // modelMeetsQuality excludes "unrated" (unsourced and not-recommended) models.
   const downgradeCandidates = candidateModels
     .filter((model) => modelMeetsQuality(model.id, qualityRequirement, taskType))
-    .map((model) => ({
-      model,
-      modelId: model.id,
-      tier: getModelTier(model.id, taskType),
-      cost: computeSegmentCosts(
+    .map((model) => {
+      const tier = getModelTier(model.id);
+      if (tier === "unrated") {
+        throw new Error(`Unexpected unrated model passed quality check: "${model.id}"`);
+      }
+      return {
         model,
-        line.requestsPerMonth,
-        line.inputTokensPerRequest,
-        line.outputTokensPerRequest
-      ).totalCost,
-    }))
+        modelId: model.id,
+        tier,
+        cost: computeSegmentCosts(
+          model,
+          line.requestsPerMonth,
+          line.inputTokensPerRequest,
+          line.outputTokensPerRequest
+        ).totalCost,
+      };
+    })
     .sort((a, b) => compareByCostThenQuality(a, b, currentModel.id));
 
   const bestDowngrade = downgradeCandidates[0];
@@ -405,18 +413,26 @@ export function optimizeWorkloadLine(
       ? baseCost - bestDowngrade.cost
       : 0;
 
-  // ---- Step (a.2): Evaluate routing easy requests to a Tier 3 model ----
-  // Do not route away when the user strictly requires frontier quality.
-  let bestSmallModel: { model: ModelPricing; modelId: ModelId; tier: QualityTier; cost: number } | undefined;
+  // ---- Step (a.2): Evaluate routing easy requests to a rated Tier 3 model ----
+  // Do not route away when frontier quality is required, or when the task type
+  // never permits Tier 3 (e.g. code, agentic).
+  let bestSmallModel:
+    | { model: ModelPricing; modelId: ModelId; tier: RatedQualityTier; cost: number }
+    | undefined;
   let routingSaving = 0;
+  const taskAllowsTier3 = getMaxAllowedTier("cheapest", taskType) === 3;
 
-  if (qualityRequirement !== "must_stay_frontier" && easyRequestShare > 0) {
+  if (
+    qualityRequirement !== "must_stay_frontier" &&
+    taskAllowsTier3 &&
+    easyRequestShare > 0
+  ) {
     const smallCandidates = candidateModels
-      .filter((model) => getModelTier(model.id, taskType) === 3)
+      .filter((model) => getModelTier(model.id) === 3)
       .map((model) => ({
         model,
         modelId: model.id,
-        tier: getModelTier(model.id, taskType),
+        tier: 3 as const,
         cost: computeSegmentCosts(
           model,
           line.requestsPerMonth,
@@ -566,7 +582,7 @@ export function optimizeWorkloadLine(
       modelId: plan.model.id,
       modelName: plan.model.displayName,
       provider: plan.model.provider,
-      qualityTier: getModelTier(plan.model.id, taskType),
+      qualityTier: getModelTier(plan.model.id),
       pricingTier: seg.pricingTier,
       share: plan.share,
       requests,
