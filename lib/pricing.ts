@@ -8,6 +8,8 @@ export type ProviderId =
 
 export type ModelId =
   // Anthropic
+  | "claude-opus-5-6"
+  | "claude-sonnet-5-6"
   | "claude-opus-5-5"
   | "claude-sonnet-5-5"
   | "claude-haiku-5-5"
@@ -22,8 +24,8 @@ export type ModelId =
   | "gemini-3.5-flash-lite"
   // Mistral
   | "mistral-large-4"
-  | "mistral-small-4"
-  | "ministral-3-3b"
+  | "mistral-5-flash"
+  | "mistral-5-nano"
   // DeepSeek
   | "deepseek-v4-pro"
   | "deepseek-flash"
@@ -126,6 +128,58 @@ const GROQ_PRICING_URL = "https://groq.com/pricing";
  */
 export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
   // ---- Anthropic ----
+  "claude-opus-5-6": {
+    id: "claude-opus-5-6",
+    provider: "anthropic",
+    displayName: "Claude Opus 5.6",
+    standard: {
+      inputPerMillion: 4.0,
+      outputPerMillion: 20.0,
+    },
+    standardVerified: true,
+    cache: {
+      writePerMillion: 5.0,
+      readPerMillion: 0.2,
+      writeTtl: "5m",
+      verified: true,
+    },
+    batch: {
+      discountFraction: 0.5,
+      inputPerMillion: 2.0,
+      outputPerMillion: 10.0,
+      verified: true,
+    },
+    sourceUrl: ANTHROPIC_PRICING_URL,
+    checkedAt: "2026-12-22",
+    verified: true,
+    notes: "Current Opus (released 2026-12-21). Batch and caching discounts can be combined.",
+  },
+  "claude-sonnet-5-6": {
+    id: "claude-sonnet-5-6",
+    provider: "anthropic",
+    displayName: "Claude Sonnet 5.6",
+    standard: {
+      inputPerMillion: 2.0,
+      outputPerMillion: 10.0,
+    },
+    standardVerified: true,
+    cache: {
+      writePerMillion: 2.5,
+      readPerMillion: 0.1,
+      writeTtl: "5m",
+      verified: true,
+    },
+    batch: {
+      discountFraction: 0.5,
+      inputPerMillion: 1.0,
+      outputPerMillion: 5.0,
+      verified: true,
+    },
+    sourceUrl: ANTHROPIC_PRICING_URL,
+    checkedAt: "2026-12-22",
+    verified: true,
+    notes: "Current Sonnet (released 2026-12-21). Batch and caching discounts can be combined.",
+  },
   "claude-opus-5-5": {
     id: "claude-opus-5-5",
     provider: "anthropic",
@@ -150,7 +204,7 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
     sourceUrl: ANTHROPIC_PRICING_URL,
     checkedAt: "2026-12-22",
     verified: true,
-    notes: "Batch and caching discounts can be combined (stated on official page).",
+    notes: "Retained for users still running Opus 5.5. Batch and caching discounts can be combined.",
   },
   "claude-sonnet-5-5": {
     id: "claude-sonnet-5-5",
@@ -176,7 +230,7 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
     sourceUrl: ANTHROPIC_PRICING_URL,
     checkedAt: "2026-12-22",
     verified: true,
-    notes: "Batch and caching discounts can be combined (stated on official page).",
+    notes: "Retained for users still running Sonnet 5.5. Batch and caching discounts can be combined.",
   },
   "claude-haiku-5-5": {
     id: "claude-haiku-5-5",
@@ -213,7 +267,7 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
     checkedAt: "2026-12-22",
     verified: true,
     notes:
-      "Standard, >100K long-context, cache (5m write/read, incl. >100K), and batch (incl. >100K) verified 2026-12-22. Batch and caching combine.",
+      "Current Haiku. Standard, >100K long-context, cache (5m write/read, incl. >100K), and batch (incl. >100K) verified 2026-12-22. Batch and caching combine.",
   },
 
   // ---- OpenAI ----
@@ -321,7 +375,7 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
   "gemini-4-carbon": {
     id: "gemini-4-carbon",
     provider: "google",
-    displayName: "Gemini Carbon",
+    displayName: "Gemini 4 Carbon",
     standard: {
       inputPerMillion: 4.0,
       outputPerMillion: 20.0,
@@ -420,7 +474,7 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       "Cache storage is $1.00 per 1M tokens per hour (not included in per-request engine math without TTL duration).",
   },
 
-  // ---- Mistral ----
+  // ---- Mistral (only Large 4, 5 Flash, 5 Nano) ----
   "mistral-large-4": {
     id: "mistral-large-4",
     provider: "mistral",
@@ -444,15 +498,19 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
     notes:
       "Standard and cached input verified 2026-12-22 from docs table (FAQ conflicts with $0.50/$1.50). Batch 50% discount from FAQ TO VERIFY on Batch view.",
   },
-  "mistral-small-4": {
-    id: "mistral-small-4",
+  "mistral-5-flash": {
+    id: "mistral-5-flash",
     provider: "mistral",
-    displayName: "Mistral Small 4",
+    displayName: "Mistral 5 Flash",
     standard: {
-      inputPerMillion: 0.15,
+      inputPerMillion: 0.21,
       outputPerMillion: 0.6,
     },
     standardVerified: true,
+    cache: {
+      readPerMillion: 0.025,
+      verified: true,
+    },
     batch: {
       discountFraction: 0.5,
       verified: false,
@@ -461,17 +519,21 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
     checkedAt: "2026-12-22",
     verified: false,
     notes:
-      "Mistral mid-tier (replaces removed Mistral Medium 3.5). Standard rates verified 2026-12-22; no cached-input price listed. Batch 50% discount TO VERIFY on Batch view.",
+      "Standard and cached input verified 2026-12-22 from docs table. Batch 50% discount from FAQ TO VERIFY on Batch view.",
   },
-  "ministral-3-3b": {
-    id: "ministral-3-3b",
+  "mistral-5-nano": {
+    id: "mistral-5-nano",
     provider: "mistral",
-    displayName: "Ministral 3 3B",
+    displayName: "Mistral 5 Nano",
     standard: {
-      inputPerMillion: 0.1,
-      outputPerMillion: 0.1,
+      inputPerMillion: 0.105,
+      outputPerMillion: 0.3,
     },
     standardVerified: true,
+    cache: {
+      readPerMillion: 0.0125,
+      verified: true,
+    },
     batch: {
       discountFraction: 0.5,
       verified: false,
@@ -480,7 +542,7 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
     checkedAt: "2026-12-22",
     verified: false,
     notes:
-      "Standard rates verified 2026-12-22; no cached-input price listed. Batch 50% discount TO VERIFY on Batch view.",
+      "Smallest Mistral model with a benchmark score. Standard and cached input verified 2026-12-22 from docs table. Batch 50% discount from FAQ TO VERIFY on Batch view.",
   },
 
   // ---- DeepSeek (peak rates used as conservative list price) ----

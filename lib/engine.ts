@@ -9,7 +9,9 @@ import {
 import {
   getMaxAllowedTier,
   getModelTier,
+  isRatedModel,
   modelMeetsQuality,
+  REASONING_EFFORT_NOTE,
   type QualityRequirement,
   type QualityTier,
   type RatedQualityTier,
@@ -385,13 +387,13 @@ export function optimizeWorkloadLine(
   }
 
   // ---- Step (a.1): Evaluate full model downgrade ----
-  // modelMeetsQuality excludes "unrated" (unsourced and not-recommended) models.
+  // modelMeetsQuality excludes "unrated" and "not_recommended" models.
   const downgradeCandidates = candidateModels
     .filter((model) => modelMeetsQuality(model.id, qualityRequirement, taskType))
     .map((model) => {
       const tier = getModelTier(model.id);
-      if (tier === "unrated") {
-        throw new Error(`Unexpected unrated model passed quality check: "${model.id}"`);
+      if (!isRatedModel(model.id) || tier === "unrated" || tier === "not_recommended") {
+        throw new Error(`Unexpected unrated/not-recommended model passed quality check: "${model.id}"`);
       }
       return {
         model,
@@ -677,6 +679,7 @@ export function optimizeWorkload(
   const assumptions: string[] = [
     "Lever order: (a) downgrade OR routing per line (never both), (b) prompt caching on the chosen model(s), (c) batch discount on the post-caching cost, (d) flat committed-capacity discount applied at the end and shown separately.",
     `Committed-capacity discount assumes a flat ${Math.round(committedDiscountRate * 100)}% off optimized list spend (Meterline assumption).`,
+    REASONING_EFFORT_NOTE,
   ];
 
   for (const line of lineResults) {

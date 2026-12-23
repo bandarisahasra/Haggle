@@ -1,12 +1,15 @@
 import { ALL_MODEL_IDS, type ModelId } from "./pricing";
 
-/** 1 = frontier (>=55), 2 = strong general (35-54), 3 = efficient (<35). */
+/** 1 = frontier (>=50), 2 = strong general (30-49), 3 = efficient (20-29). */
 export type RatedQualityTier = 1 | 2 | 3;
 
-/** Tier assigned to a model; "unrated" covers unsourced and not-recommended models. */
-export type QualityTier = RatedQualityTier | "unrated";
-
-export type RatingStatus = "rated" | "not_recommended" | "unsourced";
+/**
+ * Tier assigned to a model:
+ * - 1 | 2 | 3: rated from Artificial Analysis Intelligence Index v5.1
+ * - "not_recommended": score below 20 (never suggested as a replacement)
+ * - "unrated": no score found (never suggested as a replacement)
+ */
+export type QualityTier = RatedQualityTier | "not_recommended" | "unrated";
 
 export type TaskType =
   | "chat"
@@ -23,13 +26,11 @@ export type QualityRequirement =
 
 export interface ModelTierEntry {
   modelId: ModelId;
-  /** Benchmark-based tier (1-3), or "unrated" if unsourced or not recommended. */
   tier: QualityTier;
-  status: RatingStatus;
-  /** Artificial Analysis Intelligence Index score text from MODEL_TIERS.md, if available. */
-  indexScore?: string;
-  /** True when the placement is provisional/disputed or not yet sourced. */
-  provisional: boolean;
+  /** Numeric Artificial Analysis Intelligence Index v5.1 score (best run), when available. */
+  indexScore?: number;
+  /** Reasoning effort label matching MODEL_TIERS.md (e.g. "high", "xhigh"). */
+  scoreNote?: string;
   sourceUrl?: string;
   checkedAt?: string;
   note: string;
@@ -37,10 +38,19 @@ export interface ModelTierEntry {
 
 const TIERS_CHECKED_DATE = "2026-12-22";
 
+export const TIER_BANDS = {
+  tier1Min: 50,
+  tier2Min: 30,
+  tier3Min: 20,
+} as const;
+
+export const REASONING_EFFORT_NOTE =
+  "Tier recommendations assume each model's highest published reasoning effort on Artificial Analysis Intelligence Index v5.1.";
+
 /**
  * Minimum allowed tier by task type and quality requirement (from MODEL_TIERS.md).
  * Lower number = higher quality (1 = frontier, 2 = strong, 3 = efficient).
- * A model qualifies as a replacement only when its tier is rated and <= this value.
+ * A model qualifies as a replacement only when its tier is 1, 2, or 3 and <= this value.
  */
 export const MINIMUM_TIER_BY_TASK: Record<
   TaskType,
@@ -79,201 +89,182 @@ export const MINIMUM_TIER_BY_TASK: Record<
 };
 
 /**
- * Model quality tiers mirroring MODEL_TIERS.md.
+ * Model quality tiers mirroring MODEL_TIERS.md (Artificial Analysis Intelligence Index v5.1).
  *
- * Models marked "NOT YET SOURCED" or "Not recommended" use tier "unrated" and
- * must never be recommended as replacements (they may still be selected as a
- * user's current model).
+ * Models marked "not_recommended" (< 20) or "unrated" (no score) remain
+ * selectable as the user's current model, but are never recommended as replacements.
  */
 export const MODEL_TIERS: Record<ModelId, ModelTierEntry> = {
-  // ---- Rated: Tier 1 (Artificial Analysis Intelligence Index >= 55) ----
+  // ---- Tier 1 (score >= 50) ----
+  "claude-opus-5-6": {
+    modelId: "claude-opus-5-6",
+    tier: 1,
+    indexScore: 65,
+    sourceUrl: "https://artificialanalysis.ai/models/claude-opus-5-6",
+    checkedAt: TIERS_CHECKED_DATE,
+    note: "Newest Opus; same price as 5.5.",
+  },
   "gpt-6.3-astra": {
     modelId: "gpt-6.3-astra",
     tier: 1,
-    status: "rated",
-    indexScore: "64 (max)",
-    provisional: false,
-    sourceUrl: "https://journal.qualiteg.com/gpt-6-3-astra-guide/",
+    indexScore: 61,
+    sourceUrl: "https://artificialanalysis.ai/models/gpt-6-3-astra",
     checkedAt: TIERS_CHECKED_DATE,
-    note: "Quotes Artificial Analysis Intelligence Index (retrieved 2026-12-14).",
+    note: "Artificial Analysis Intelligence Index v5.1 best run.",
+  },
+  "claude-sonnet-5-6": {
+    modelId: "claude-sonnet-5-6",
+    tier: 1,
+    indexScore: 59,
+    sourceUrl: "https://artificialanalysis.ai/models/claude-sonnet-5-6",
+    checkedAt: TIERS_CHECKED_DATE,
+    note: "Newest Sonnet; same price as 5.5.",
   },
   "gemini-4-carbon": {
     modelId: "gemini-4-carbon",
     tier: 1,
-    status: "rated",
-    indexScore: "60 (high)",
-    provisional: false,
-    sourceUrl: "https://theindexofai.com/benchmark/aa-intelligence-index",
+    indexScore: 55,
+    scoreNote: "high",
+    sourceUrl: "https://artificialanalysis.ai/models/gemini-4-carbon",
     checkedAt: TIERS_CHECKED_DATE,
-    note: "Artificial Analysis Intelligence Index snapshot.",
+    note: "Artificial Analysis Intelligence Index v5.1 (high effort).",
+  },
+  "gemini-helium": {
+    modelId: "gemini-helium",
+    tier: 1,
+    indexScore: 55,
+    scoreNote: "xhigh",
+    sourceUrl: "https://artificialanalysis.ai/models/gemini-helium",
+    checkedAt: TIERS_CHECKED_DATE,
+    note: "Score drops to 40 at medium effort.",
   },
   "claude-opus-5-5": {
     modelId: "claude-opus-5-5",
     tier: 1,
-    status: "rated",
-    indexScore: "59 (max)",
-    provisional: false,
-    sourceUrl: "https://journal.qualiteg.com/gpt-6-3-astra-guide/",
+    indexScore: 55,
+    sourceUrl: "https://artificialanalysis.ai/models/claude-opus-5-5",
     checkedAt: TIERS_CHECKED_DATE,
-    note: "Index v5.1 lists it at 55; still tier 1.",
+    note: "Artificial Analysis Intelligence Index v5.1 best run.",
   },
   "gpt-6.2-sol": {
     modelId: "gpt-6.2-sol",
     tier: 1,
-    status: "rated",
-    indexScore: "57.3 (max)",
-    provisional: false,
-    sourceUrl:
-      "https://www.benchmarkalmanac.com/benchmarks/artificial-analysis-intelligence-index/",
+    indexScore: 54,
+    sourceUrl: "https://artificialanalysis.ai/models/gpt-6-2-sol",
     checkedAt: TIERS_CHECKED_DATE,
-    note: "Close to the tier 1 cut-off.",
+    note: "Artificial Analysis Intelligence Index v5.1 best run.",
   },
-
-  // ---- Rated: Tier 2 (Artificial Analysis Intelligence Index 35-54) ----
   "claude-sonnet-5-5": {
     modelId: "claude-sonnet-5-5",
-    tier: 2,
-    status: "rated",
-    indexScore: "54.7 (max)",
-    provisional: false,
-    sourceUrl: "https://modelcap.ai/benchmarks/aa-intelligence-index",
+    tier: 1,
+    indexScore: 52,
+    sourceUrl: "https://artificialanalysis.ai/models/claude-sonnet-5-5",
     checkedAt: TIERS_CHECKED_DATE,
-    note: "Just below the tier 1 cut-off. At medium effort it scores about 28 to 30, so results depend on effort setting.",
+    note: "Close to the Tier 1 cut-off; 28 at medium effort.",
   },
+
+  // ---- Tier 2 (score 30-49) ----
   "deepseek-flash": {
     modelId: "deepseek-flash",
     tier: 2,
-    status: "rated",
-    indexScore: "41 (max)",
-    provisional: false,
-    sourceUrl: "https://theindexofai.com/benchmark/aa-intelligence-index",
+    indexScore: 38,
+    sourceUrl: "https://artificialanalysis.ai/models/deepseek-v4-1-flash",
     checkedAt: TIERS_CHECKED_DATE,
-    note: "Scores above Haiku at far lower price; confirm on the leaderboard.",
+    note: "DeepSeek flash (V4.1 Flash 1214).",
+  },
+  "mistral-5-flash": {
+    modelId: "mistral-5-flash",
+    tier: 2,
+    indexScore: 37,
+    sourceUrl: "https://artificialanalysis.ai/models/mistral-5-0-flash",
+    checkedAt: TIERS_CHECKED_DATE,
+    note: "Artificial Analysis Intelligence Index v5.1 best run.",
   },
   "claude-haiku-5-5": {
     modelId: "claude-haiku-5-5",
     tier: 2,
-    status: "rated",
-    indexScore: "37 (max)",
-    provisional: false,
-    sourceUrl: "https://theindexofai.com/benchmark/aa-intelligence-index",
+    indexScore: 34,
+    sourceUrl: "https://artificialanalysis.ai/models/claude-haiku-5-5",
     checkedAt: TIERS_CHECKED_DATE,
-    note: "Near the tier 2/3 border.",
+    note: "Near the Tier 2/3 border; 22 at medium effort.",
+  },
+  "mistral-5-nano": {
+    modelId: "mistral-5-nano",
+    tier: 2,
+    indexScore: 33,
+    sourceUrl: "https://artificialanalysis.ai/models/mistral-5-0-nano",
+    checkedAt: TIERS_CHECKED_DATE,
+    note: "Artificial Analysis Intelligence Index v5.1 best run.",
   },
 
-  // ---- Rated: Tier 3 (Artificial Analysis Intelligence Index 20-34) ----
+  // ---- Tier 3 (score 20-29) ----
   "gpt-6-luna": {
     modelId: "gpt-6-luna",
     tier: 3,
-    status: "rated",
-    indexScore: "27.9 (max)",
-    provisional: false,
-    sourceUrl: "https://modelcap.ai/benchmarks/aa-intelligence-index",
+    indexScore: 24,
+    sourceUrl: "https://artificialanalysis.ai/models/gpt-6-luna",
     checkedAt: TIERS_CHECKED_DATE,
-    note: "Artificial Analysis Intelligence Index snapshot.",
+    note: "16 at medium effort.",
   },
   "mistral-large-4": {
     modelId: "mistral-large-4",
     tier: 3,
-    status: "rated",
-    indexScore: "26 (high)",
-    provisional: false,
-    sourceUrl: "https://modelcap.ai/benchmarks/aa-intelligence-index",
+    indexScore: 24,
+    sourceUrl: "https://artificialanalysis.ai/models/mistral-large-4",
     checkedAt: TIERS_CHECKED_DATE,
-    note: 'Called a "flagship" by Mistral but scores in tier 3.',
-  },
-  "deepseek-v4-pro": {
-    modelId: "deepseek-v4-pro",
-    tier: 3,
-    status: "rated",
-    indexScore: "23 to 36",
-    provisional: true,
-    sourceUrl: "https://theindexofai.com/benchmark/aa-intelligence-index",
-    checkedAt: TIERS_CHECKED_DATE,
-    note: "Provisional: sources disagree (23 vs 36). Check the leaderboard and fix.",
+    note: 'Mistral\'s own "flagship" label, but it scores in Tier 3.',
   },
 
-  // ---- Not yet sourced (excluded from recommendations) ----
-  "gemini-helium": {
-    modelId: "gemini-helium",
-    tier: "unrated",
-    status: "unsourced",
-    provisional: true,
-    note: "NOT YET SOURCED: find it on the Artificial Analysis leaderboard.",
-  },
+  // ---- Not recommended (score < 20; excluded from recommendations) ----
   "gemini-3.5-flash-lite": {
     modelId: "gemini-3.5-flash-lite",
-    tier: "unrated",
-    status: "unsourced",
-    provisional: true,
-    note: "NOT YET SOURCED: find it on the Artificial Analysis leaderboard.",
-  },
-  "ministral-3-3b": {
-    modelId: "ministral-3-3b",
-    tier: "unrated",
-    status: "unsourced",
-    provisional: true,
-    note: "NOT YET SOURCED: find it on the Artificial Analysis leaderboard.",
+    tier: "not_recommended",
+    indexScore: 12,
+    sourceUrl: "https://qquantum.ai/technology/models/gemini/gemini-3-5-flash-lite",
+    checkedAt: TIERS_CHECKED_DATE,
+    note: "Not recommended (<20). Score from a different aggregator and may use another index version; confirm on artificialanalysis.ai.",
   },
 
-  // ---- Candidate models in pricing.ts not yet scored in MODEL_TIERS.md ----
+  // ---- Unrated (no score; excluded from recommendations) ----
+  "deepseek-v4-pro": {
+    modelId: "deepseek-v4-pro",
+    tier: "unrated",
+    note: "No score found on the current leaderboard list; confirm on artificialanalysis.ai.",
+  },
   "gemini-neon": {
     modelId: "gemini-neon",
     tier: "unrated",
-    status: "unsourced",
-    provisional: true,
-    note: "NOT YET SOURCED: candidate model not yet listed in MODEL_TIERS.md.",
-  },
-  "mistral-small-4": {
-    modelId: "mistral-small-4",
-    tier: "unrated",
-    status: "unsourced",
-    provisional: true,
-    note: "NOT YET SOURCED: Mistral mid-tier (replaces removed Mistral Medium 3.5); find it on the Artificial Analysis leaderboard.",
+    note: "No score found in MODEL_TIERS.md (candidate between Carbon and Helium).",
   },
   "llama-3.3-70b-versatile": {
     modelId: "llama-3.3-70b-versatile",
     tier: "unrated",
-    status: "unsourced",
-    provisional: true,
-    note: "NOT YET SOURCED: open-weight candidate not yet chosen in MODEL_TIERS.md.",
+    note: "Open-weight model not yet chosen at groq.com/pricing.",
   },
   "llama-4-scout": {
     modelId: "llama-4-scout",
     tier: "unrated",
-    status: "unsourced",
-    provisional: true,
-    note: "NOT YET SOURCED: open-weight candidate not yet chosen in MODEL_TIERS.md.",
+    note: "Open-weight model not yet chosen at groq.com/pricing.",
   },
   "llama-3.1-8b-instant": {
     modelId: "llama-3.1-8b-instant",
     tier: "unrated",
-    status: "unsourced",
-    provisional: true,
-    note: "NOT YET SOURCED: open-weight candidate not yet chosen in MODEL_TIERS.md.",
+    note: "Open-weight model not yet chosen at groq.com/pricing.",
   },
   "gpt-oss-120b": {
     modelId: "gpt-oss-120b",
     tier: "unrated",
-    status: "unsourced",
-    provisional: true,
-    note: "NOT YET SOURCED: open-weight candidate not yet chosen in MODEL_TIERS.md.",
+    note: "Open-weight model not yet chosen at groq.com/pricing.",
   },
   "gpt-oss-20b": {
     modelId: "gpt-oss-20b",
     tier: "unrated",
-    status: "unsourced",
-    provisional: true,
-    note: "NOT YET SOURCED: open-weight candidate not yet chosen in MODEL_TIERS.md.",
+    note: "Open-weight model not yet chosen at groq.com/pricing.",
   },
 };
 
-export const PROVISIONAL_TIER_MODEL_IDS: readonly ModelId[] = ALL_MODEL_IDS.filter(
-  (id) => MODEL_TIERS[id].provisional
-);
-
-export const UNRATED_MODEL_IDS: readonly ModelId[] = ALL_MODEL_IDS.filter(
-  (id) => MODEL_TIERS[id].tier === "unrated"
+export const UNRECOMMENDED_MODEL_IDS: readonly ModelId[] = ALL_MODEL_IDS.filter(
+  (id) => MODEL_TIERS[id].tier === "unrated" || MODEL_TIERS[id].tier === "not_recommended"
 );
 
 export function getModelTier(modelId: ModelId): QualityTier {
@@ -285,7 +276,8 @@ export function getModelTier(modelId: ModelId): QualityTier {
 }
 
 export function isRatedModel(modelId: ModelId): boolean {
-  return getModelTier(modelId) !== "unrated";
+  const tier = getModelTier(modelId);
+  return tier === 1 || tier === 2 || tier === 3;
 }
 
 export function getMaxAllowedTier(
@@ -301,7 +293,7 @@ export function modelMeetsQuality(
   taskType: TaskType = "chat"
 ): boolean {
   const tier = getModelTier(modelId);
-  if (tier === "unrated") {
+  if (tier === "unrated" || tier === "not_recommended") {
     return false;
   }
   return tier <= getMaxAllowedTier(requirement, taskType);
