@@ -19,27 +19,58 @@ import {
 } from "./tiers";
 
 describe("pricing catalog and MODEL_TIERS.md alignment", () => {
-  it("keeps verified=false for every TO VERIFY price and leaves missing prices undefined", () => {
-    // Verified Google models (checked 2026-12-22)
+  it("matches verified flags, checkedAt dates, and missing prices from PRICING_SOURCES.md", () => {
+    // Anthropic: all verified 2026-12-22
+    expect(MODEL_PRICING["claude-opus-5-5"].verified).toBe(true);
+    expect(MODEL_PRICING["claude-sonnet-5-5"].verified).toBe(true);
+    expect(MODEL_PRICING["claude-haiku-5-5"].verified).toBe(true);
+    expect(MODEL_PRICING["claude-haiku-5-5"].cache?.verified).toBe(true);
+    expect(MODEL_PRICING["claude-haiku-5-5"].batch?.verified).toBe(true);
+    expect(MODEL_PRICING["claude-haiku-5-5"].checkedAt).toBe("2026-12-22");
+
+    // OpenAI: official URL set, short-context + cache verified, batch still TO VERIFY
+    expect(MODEL_PRICING["gpt-6.3-astra"].sourceUrl).toBe(
+      "https://developers.openai.com/api/docs/pricing"
+    );
+    expect(MODEL_PRICING["gpt-6.3-astra"].standardVerified).toBe(true);
+    expect(MODEL_PRICING["gpt-6.3-astra"].cache?.verified).toBe(true);
+    expect(MODEL_PRICING["gpt-6.3-astra"].longContext).toEqual({
+      thresholdInputTokens: 272_000,
+      inputPerMillion: 16.0,
+      outputPerMillion: 80.0,
+      verified: true,
+    });
+    expect(MODEL_PRICING["gpt-6.3-astra"].batch?.verified).toBe(false);
+    expect(MODEL_PRICING["gpt-6.3-astra"].verified).toBe(false);
+    expect(MODEL_PRICING["gpt-6.2-sol"].longContext?.verified).toBe(false);
+    expect(MODEL_PRICING["gpt-6-luna"].longContext?.verified).toBe(false);
+
+    // Google: all verified 2026-12-22
     expect(MODEL_PRICING["gemini-4-carbon"].verified).toBe(true);
     expect(MODEL_PRICING["gemini-helium"].verified).toBe(true);
     expect(MODEL_PRICING["gemini-3.5-flash-lite"].verified).toBe(true);
+    expect(MODEL_PRICING["gemini-4-carbon"].cache?.writePerMillion).toBeUndefined();
 
-    // Anthropic standard rates verified, cache & batch TO VERIFY => overall false
-    expect(MODEL_PRICING["claude-opus-5-5"].standardVerified).toBe(true);
-    expect(MODEL_PRICING["claude-opus-5-5"].cache?.verified).toBe(false);
-    expect(MODEL_PRICING["claude-opus-5-5"].batch?.verified).toBe(false);
-    expect(MODEL_PRICING["claude-opus-5-5"].verified).toBe(false);
-
-    // OpenAI missing official URL and unverified
-    expect(MODEL_PRICING["gpt-6.3-astra"].sourceUrl).toBeUndefined();
-    expect(MODEL_PRICING["gpt-6.3-astra"].verified).toBe(false);
-
-    // Missing prices left undefined rather than invented
+    // Mistral: Medium 3.5 removed, Small 4 is mid-tier (standard verified, batch TO VERIFY)
+    expect("mistral-medium-3.5" in MODEL_PRICING).toBe(false);
+    expect(MODEL_PRICING["mistral-small-4"].standardVerified).toBe(true);
+    expect(MODEL_PRICING["mistral-small-4"].isCandidate).toBeUndefined();
+    expect(MODEL_PRICING["mistral-small-4"].cache).toBeUndefined();
+    expect(MODEL_PRICING["mistral-small-4"].batch?.verified).toBe(false);
+    expect(MODEL_PRICING["mistral-small-4"].verified).toBe(false);
+    expect(MODEL_PRICING["mistral-large-4"].standardVerified).toBe(true);
+    expect(MODEL_PRICING["mistral-large-4"].cache?.verified).toBe(true);
+    expect(MODEL_PRICING["mistral-large-4"].batch?.verified).toBe(false);
     expect(MODEL_PRICING["ministral-3-3b"].cache).toBeUndefined();
+
+    // DeepSeek: verified 2026-12-22, no batch discount on page
+    expect(MODEL_PRICING["deepseek-v4-pro"].verified).toBe(true);
+    expect(MODEL_PRICING["deepseek-flash"].verified).toBe(true);
     expect(MODEL_PRICING["deepseek-v4-pro"].batch).toBeUndefined();
     expect(MODEL_PRICING["deepseek-flash"].batch).toBeUndefined();
-    expect(MODEL_PRICING["gemini-4-carbon"].cache?.writePerMillion).toBeUndefined();
+
+    // Groq candidates still TO VERIFY
+    expect(MODEL_PRICING["llama-3.1-8b-instant"].verified).toBe(false);
     expect(MODEL_PRICING["llama-3.1-8b-instant"].cache).toBeUndefined();
   });
 
@@ -66,17 +97,18 @@ describe("pricing catalog and MODEL_TIERS.md alignment", () => {
     expect(MODEL_TIERS["deepseek-v4-pro"].provisional).toBe(true);
     expect(MODEL_TIERS["claude-opus-5-5"].provisional).toBe(false);
 
-    // Not recommended => unrated
-    expect(getModelTier("mistral-medium-3.5")).toBe("unrated");
-    expect(MODEL_TIERS["mistral-medium-3.5"].status).toBe("not_recommended");
-    expect(isRatedModel("mistral-medium-3.5")).toBe(false);
+    // Mistral Medium 3.5 removed; Mistral Small 4 is unsourced/unrated
+    expect("mistral-medium-3.5" in MODEL_TIERS).toBe(false);
+    expect(getModelTier("mistral-small-4")).toBe("unrated");
+    expect(MODEL_TIERS["mistral-small-4"].status).toBe("unsourced");
+    expect(isRatedModel("mistral-small-4")).toBe(false);
 
     // Not yet sourced => unrated
     expect(getModelTier("gemini-helium")).toBe("unrated");
     expect(MODEL_TIERS["gemini-helium"].status).toBe("unsourced");
     expect(getModelTier("gemini-3.5-flash-lite")).toBe("unrated");
     expect(getModelTier("ministral-3-3b")).toBe("unrated");
-    expect(UNRATED_MODEL_IDS).toContain("mistral-medium-3.5");
+    expect(UNRATED_MODEL_IDS).toContain("mistral-small-4");
     expect(UNRATED_MODEL_IDS).toContain("gemini-helium");
     expect(UNRATED_MODEL_IDS).toContain("llama-3.1-8b-instant");
   });
@@ -101,7 +133,7 @@ describe("pricing catalog and MODEL_TIERS.md alignment", () => {
     expect(modelMeetsQuality("gpt-6-luna", "cheapest", "agentic")).toBe(false);
 
     // Unrated models never meet quality for replacement recommendations
-    expect(modelMeetsQuality("mistral-medium-3.5", "cheapest", "classification")).toBe(false);
+    expect(modelMeetsQuality("mistral-small-4", "cheapest", "classification")).toBe(false);
     expect(modelMeetsQuality("gemini-helium", "cheapest", "chat")).toBe(false);
     expect(modelMeetsQuality("llama-3.1-8b-instant", "cheapest", "chat")).toBe(false);
   });
@@ -193,6 +225,37 @@ describe("baseline monthly cost engine (Stage 1)", () => {
     expect(result.monthlyCost).toBeCloseTo(5.25005, 10);
     expect(result.assumptions).toHaveLength(1);
     expect(result.assumptions[0]).toContain("long-context tier");
+  });
+
+  it("applies OpenAI long-context rates to the whole request above 272,000 input tokens", () => {
+    const exact = calculateLineBaselineCost({
+      id: "openai-exact",
+      modelId: "gpt-6.3-astra",
+      requestsPerMonth: 10,
+      inputTokensPerRequest: 272_000,
+      outputTokensPerRequest: 1_000,
+    });
+    expect(exact.pricingTier).toBe("standard");
+    expect(exact.appliedRates).toEqual({
+      inputPerMillion: 8.0,
+      outputPerMillion: 40.0,
+    });
+
+    const over = calculateLineBaselineCost({
+      id: "openai-over",
+      modelId: "gpt-6.3-astra",
+      requestsPerMonth: 10,
+      inputTokensPerRequest: 272_001,
+      outputTokensPerRequest: 1_000,
+    });
+    // Whole request billed at $16 in / $80 out
+    expect(over.pricingTier).toBe("long_context");
+    expect(over.appliedRates).toEqual({
+      inputPerMillion: 16.0,
+      outputPerMillion: 80.0,
+    });
+    expect(over.inputCost).toBeCloseTo((2_720_010 / 1_000_000) * 16, 10);
+    expect(over.outputCost).toBeCloseTo((10_000 / 1_000_000) * 80, 10);
   });
 
   it("keeps Sonnet 5.5 and Opus 5.5 on standard rates above 100,000 input tokens", () => {
@@ -483,7 +546,7 @@ describe("optimization cost engine (Stage 2)", () => {
           "claude-sonnet-5-5",
           "llama-3.1-8b-instant",
           "ministral-3-3b",
-          "mistral-medium-3.5",
+          "mistral-small-4",
           "gemini-helium",
         ],
       }
@@ -497,7 +560,7 @@ describe("optimization cost engine (Stage 2)", () => {
     const currentUnrated = optimizeWorkloadLine(
       {
         id: "current-unrated",
-        modelId: "mistral-medium-3.5",
+        modelId: "mistral-small-4",
         requestsPerMonth: 10_000,
         inputTokensPerRequest: 1_000,
         outputTokensPerRequest: 500,
@@ -505,10 +568,11 @@ describe("optimization cost engine (Stage 2)", () => {
         qualityRequirement: "good_enough",
       },
       {
-        allowedModelIds: ["mistral-medium-3.5", "claude-haiku-5-5"],
+        allowedModelIds: ["mistral-small-4", "claude-haiku-5-5"],
       }
     );
-    expect(currentUnrated.baselineMonthlyCost).toBeCloseTo(52.5, 10);
+    // Mistral Small 4: 10M * $0.15 + 5M * $0.60 = $4.50; Haiku 5.5: $3.50 (cheaper)
+    expect(currentUnrated.baselineMonthlyCost).toBeCloseTo(4.5, 10);
     expect(currentUnrated.modelStrategy).toBe("downgrade");
     expect(currentUnrated.primaryModelId).toBe("claude-haiku-5-5");
   });

@@ -22,7 +22,6 @@ export type ModelId =
   | "gemini-3.5-flash-lite"
   // Mistral
   | "mistral-large-4"
-  | "mistral-medium-3.5"
   | "mistral-small-4"
   | "ministral-3-3b"
   // DeepSeek
@@ -44,8 +43,8 @@ export interface TokenRates {
 
 export interface LongContextPricing extends TokenRates {
   /**
-   * Long-context rates apply when a single request's input token count
-   * is strictly greater than this threshold.
+   * Long-context rates apply to the entire request when a single request's
+   * input token count is strictly greater than this threshold.
    */
   thresholdInputTokens: number;
   /** Whether the long-context rates have been verified on an official page. */
@@ -59,6 +58,10 @@ export interface CachePricing {
   writePerMillion?: number;
   /** Optional write TTL description (e.g. "5m", "30m", "implicit"). */
   writeTtl?: string;
+  /** USD per 1,000,000 cached-read tokens above the long-context threshold, if published. */
+  longContextReadPerMillion?: number;
+  /** USD per 1,000,000 cache-write tokens above the long-context threshold, if published. */
+  longContextWritePerMillion?: number;
   /** USD per 1,000,000 cached tokens per hour of storage, if published. */
   storagePerMillionPerHour?: number;
   /** Whether the cache rates have been verified on an official page. */
@@ -72,6 +75,10 @@ export interface BatchPricing {
   inputPerMillion?: number;
   /** Explicit batch output rate per 1M tokens, if published. */
   outputPerMillion?: number;
+  /** Explicit batch input rate per 1M tokens above long-context threshold, if published. */
+  longContextInputPerMillion?: number;
+  /** Explicit batch output rate per 1M tokens above long-context threshold, if published. */
+  longContextOutputPerMillion?: number;
   /** Whether the batch discount/rates have been verified on an official page. */
   verified: boolean;
 }
@@ -84,7 +91,7 @@ export interface ModelPricing {
   standard: TokenRates;
   /** Whether standard input/output rates have been verified on an official page. */
   standardVerified: boolean;
-  /** Optional higher-rate tier for prompts exceeding a token threshold. */
+  /** Optional higher-rate tier for prompts exceeding a token threshold (applies to whole request). */
   longContext?: LongContextPricing;
   /** Prompt caching prices, if listed in PRICING_SOURCES.md. */
   cache?: CachePricing;
@@ -103,6 +110,7 @@ export interface ModelPricing {
 }
 
 const ANTHROPIC_PRICING_URL = "https://platform.claude.com/docs/en/about-claude/pricing";
+const OPENAI_PRICING_URL = "https://developers.openai.com/api/docs/pricing";
 const GOOGLE_PRICING_URL = "https://ai.google.dev/gemini-api/docs/pricing";
 const MISTRAL_PRICING_URL = "https://docs.mistral.ai/inference/pricing";
 const DEEPSEEK_PRICING_URL = "https://api-docs.deepseek.com/quick_start/pricing";
@@ -131,16 +139,18 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       writePerMillion: 5.0,
       readPerMillion: 0.2,
       writeTtl: "5m",
-      verified: false,
+      verified: true,
     },
     batch: {
       discountFraction: 0.5,
-      verified: false,
+      inputPerMillion: 2.0,
+      outputPerMillion: 10.0,
+      verified: true,
     },
     sourceUrl: ANTHROPIC_PRICING_URL,
-    checkedAt: "2026-12-21",
-    verified: false,
-    notes: "Standard rates verified 2026-12-21; cache (5m write/read) and 50% batch discount marked TO VERIFY.",
+    checkedAt: "2026-12-22",
+    verified: true,
+    notes: "Batch and caching discounts can be combined (stated on official page).",
   },
   "claude-sonnet-5-5": {
     id: "claude-sonnet-5-5",
@@ -155,16 +165,18 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       writePerMillion: 2.5,
       readPerMillion: 0.1,
       writeTtl: "5m",
-      verified: false,
+      verified: true,
     },
     batch: {
       discountFraction: 0.5,
-      verified: false,
+      inputPerMillion: 1.0,
+      outputPerMillion: 5.0,
+      verified: true,
     },
     sourceUrl: ANTHROPIC_PRICING_URL,
-    checkedAt: "2026-12-21",
-    verified: false,
-    notes: "Standard rates verified 2026-12-21; cache (5m write/read) and 50% batch discount marked TO VERIFY.",
+    checkedAt: "2026-12-22",
+    verified: true,
+    notes: "Batch and caching discounts can be combined (stated on official page).",
   },
   "claude-haiku-5-5": {
     id: "claude-haiku-5-5",
@@ -184,18 +196,24 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
     cache: {
       writePerMillion: 0.125,
       readPerMillion: 0.01,
+      longContextWritePerMillion: 0.625,
+      longContextReadPerMillion: 0.05,
       writeTtl: "5m",
-      verified: false,
+      verified: true,
     },
     batch: {
       discountFraction: 0.5,
-      verified: false,
+      inputPerMillion: 0.05,
+      outputPerMillion: 0.25,
+      longContextInputPerMillion: 0.25,
+      longContextOutputPerMillion: 1.25,
+      verified: true,
     },
     sourceUrl: ANTHROPIC_PRICING_URL,
-    checkedAt: "2026-12-21",
-    verified: false,
+    checkedAt: "2026-12-22",
+    verified: true,
     notes:
-      "Standard and >100K long-context rates verified 2026-12-21; cache (5m write/read) and 50% batch discount marked TO VERIFY. Long-context cache rates are not listed.",
+      "Standard, >100K long-context, cache (5m write/read, incl. >100K), and batch (incl. >100K) verified 2026-12-22. Batch and caching combine.",
   },
 
   // ---- OpenAI ----
@@ -207,25 +225,30 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       inputPerMillion: 8.0,
       outputPerMillion: 40.0,
     },
-    standardVerified: false,
+    standardVerified: true,
     longContext: {
       thresholdInputTokens: 272_000,
       inputPerMillion: 16.0,
-      outputPerMillion: 60.0,
-      verified: false,
+      outputPerMillion: 80.0,
+      verified: true,
     },
     cache: {
       writePerMillion: 10.0,
       readPerMillion: 0.4,
       writeTtl: "30m",
-      verified: false,
+      verified: true,
     },
     batch: {
       discountFraction: 0.5,
+      inputPerMillion: 4.0,
+      outputPerMillion: 20.0,
       verified: false,
     },
+    sourceUrl: OPENAI_PRICING_URL,
+    checkedAt: "2026-12-22",
     verified: false,
-    notes: "Official OpenAI pricing URL not yet opened; all rates from third-party trackers and marked TO VERIFY.",
+    notes:
+      "Short-context, 30m cache write/read, and >272K long-context ($16/$80, applies to whole request) verified 2026-12-22. Batch ($4/$20) TO VERIFY.",
   },
   "gpt-6.2-sol": {
     id: "gpt-6.2-sol",
@@ -235,7 +258,7 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       inputPerMillion: 2.0,
       outputPerMillion: 10.0,
     },
-    standardVerified: false,
+    standardVerified: true,
     longContext: {
       thresholdInputTokens: 272_000,
       inputPerMillion: 4.0,
@@ -246,14 +269,19 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       writePerMillion: 2.5,
       readPerMillion: 0.1,
       writeTtl: "30m",
-      verified: false,
+      verified: true,
     },
     batch: {
       discountFraction: 0.5,
+      inputPerMillion: 1.0,
+      outputPerMillion: 5.0,
       verified: false,
     },
+    sourceUrl: OPENAI_PRICING_URL,
+    checkedAt: "2026-12-22",
     verified: false,
-    notes: "Official OpenAI pricing URL not yet opened; all rates from third-party trackers and marked TO VERIFY.",
+    notes:
+      "Short-context and 30m cache write/read verified 2026-12-22. >272K long-context (whole request) output rate TO VERIFY (snapshots disagreed: $15 vs $20); batch ($1/$5) TO VERIFY.",
   },
   "gpt-6-luna": {
     id: "gpt-6-luna",
@@ -263,7 +291,7 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       inputPerMillion: 0.1,
       outputPerMillion: 0.5,
     },
-    standardVerified: false,
+    standardVerified: true,
     longContext: {
       thresholdInputTokens: 272_000,
       inputPerMillion: 0.2,
@@ -274,14 +302,19 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       writePerMillion: 0.125,
       readPerMillion: 0.01,
       writeTtl: "30m",
-      verified: false,
+      verified: true,
     },
     batch: {
       discountFraction: 0.5,
+      inputPerMillion: 0.05,
+      outputPerMillion: 0.25,
       verified: false,
     },
+    sourceUrl: OPENAI_PRICING_URL,
+    checkedAt: "2026-12-22",
     verified: false,
-    notes: "Official OpenAI pricing URL not yet opened; all rates from third-party trackers and marked TO VERIFY.",
+    notes:
+      "Short-context and 30m cache write/read verified 2026-12-22. >272K long-context (whole request) output rate TO VERIFY (snapshots disagreed: $0.75 vs $1.00); batch ($0.05/$0.25) TO VERIFY.",
   },
 
   // ---- Google (Gemini) ----
@@ -308,7 +341,8 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
     sourceUrl: GOOGLE_PRICING_URL,
     checkedAt: "2026-12-22",
     verified: true,
-    notes: "Implicit caching only (no current cache-write fee; 1.25x write fee starts 2027-01-12 on Gemini 4 models).",
+    notes:
+      "Implicit caching only (no current cache-write fee; 1.25x write fee starts 2027-01-12 on Gemini 4 models).",
   },
   "gemini-neon": {
     id: "gemini-neon",
@@ -332,7 +366,7 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
     verified: true,
     isCandidate: true,
     notes:
-      "Listed as a judgment-call alternative between Gemini Carbon and Helium. Explicit batch per-token figures omitted in PRICING_SOURCES.md; 50% Batch API discount applies per page statement.",
+      "Judgment-call alternative between Gemini Carbon and Helium. Explicit batch per-token figures omitted in PRICING_SOURCES.md; 50% Batch API discount applies per page statement.",
   },
   "gemini-helium": {
     id: "gemini-helium",
@@ -382,7 +416,8 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
     sourceUrl: GOOGLE_PRICING_URL,
     checkedAt: "2026-12-22",
     verified: true,
-    notes: "Cache storage is $1.00 per 1M tokens per hour (not included in per-request engine math without TTL duration).",
+    notes:
+      "Cache storage is $1.00 per 1M tokens per hour (not included in per-request engine math without TTL duration).",
   },
 
   // ---- Mistral ----
@@ -394,39 +429,20 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       inputPerMillion: 0.7,
       outputPerMillion: 2.1,
     },
-    standardVerified: false,
+    standardVerified: true,
     cache: {
       readPerMillion: 0.07,
-      verified: false,
+      verified: true,
     },
     batch: {
       discountFraction: 0.5,
       verified: false,
     },
     sourceUrl: MISTRAL_PRICING_URL,
+    checkedAt: "2026-12-22",
     verified: false,
-    notes: "TO VERIFY; conflicting sources (earlier October 2026 snapshot listed $1.36 / $4.18). Cache-write fee not listed.",
-  },
-  "mistral-medium-3.5": {
-    id: "mistral-medium-3.5",
-    provider: "mistral",
-    displayName: "Mistral Medium 3.5",
-    standard: {
-      inputPerMillion: 1.5,
-      outputPerMillion: 7.5,
-    },
-    standardVerified: false,
-    cache: {
-      readPerMillion: 0.15,
-      verified: false,
-    },
-    batch: {
-      discountFraction: 0.5,
-      verified: false,
-    },
-    sourceUrl: MISTRAL_PRICING_URL,
-    verified: false,
-    notes: "TO VERIFY; currently listed higher than Mistral Large 4. Cache-write fee not listed.",
+    notes:
+      "Standard and cached input verified 2026-12-22 from docs table (FAQ conflicts with $0.50/$1.50). Batch 50% discount from FAQ TO VERIFY on Batch view.",
   },
   "mistral-small-4": {
     id: "mistral-small-4",
@@ -436,19 +452,16 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       inputPerMillion: 0.15,
       outputPerMillion: 0.6,
     },
-    standardVerified: false,
-    cache: {
-      readPerMillion: 0.015,
-      verified: false,
-    },
+    standardVerified: true,
     batch: {
       discountFraction: 0.5,
       verified: false,
     },
     sourceUrl: MISTRAL_PRICING_URL,
+    checkedAt: "2026-12-22",
     verified: false,
-    isCandidate: true,
-    notes: "TO VERIFY; alternate next size up from Ministral 3 3B mentioned in PRICING_SOURCES.md. Cache-write fee not listed.",
+    notes:
+      "Mistral mid-tier (replaces removed Mistral Medium 3.5). Standard rates verified 2026-12-22; no cached-input price listed. Batch 50% discount TO VERIFY on Batch view.",
   },
   "ministral-3-3b": {
     id: "ministral-3-3b",
@@ -458,14 +471,16 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       inputPerMillion: 0.1,
       outputPerMillion: 0.1,
     },
-    standardVerified: false,
+    standardVerified: true,
     batch: {
       discountFraction: 0.5,
       verified: false,
     },
     sourceUrl: MISTRAL_PRICING_URL,
+    checkedAt: "2026-12-22",
     verified: false,
-    notes: "TO VERIFY; no model-specific cache prices listed in PRICING_SOURCES.md.",
+    notes:
+      "Standard rates verified 2026-12-22; no cached-input price listed. Batch 50% discount TO VERIFY on Batch view.",
   },
 
   // ---- DeepSeek (peak rates used as conservative list price) ----
@@ -477,15 +492,16 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       inputPerMillion: 1.32,
       outputPerMillion: 3.96,
     },
-    standardVerified: false,
+    standardVerified: true,
     cache: {
       readPerMillion: 0.044,
-      verified: false,
+      verified: true,
     },
     sourceUrl: DEEPSEEK_PRICING_URL,
-    verified: false,
+    checkedAt: "2026-12-22",
+    verified: true,
     notes:
-      "TO VERIFY; uses peak rates (off-peak is half: $0.022 hit / $0.66 miss / $1.98 out). No separate cache-write fee or batch discount seen.",
+      "Verified 2026-12-22; uses peak rates (off-peak is half: $0.022 hit / $0.66 miss / $1.98 out). No separate cache-write fee or batch discount on page.",
   },
   "deepseek-flash": {
     id: "deepseek-flash",
@@ -495,15 +511,16 @@ export const MODEL_PRICING: Record<ModelId, ModelPricing> = {
       inputPerMillion: 0.3,
       outputPerMillion: 1.2,
     },
-    standardVerified: false,
+    standardVerified: true,
     cache: {
       readPerMillion: 0.006,
-      verified: false,
+      verified: true,
     },
     sourceUrl: DEEPSEEK_PRICING_URL,
-    verified: false,
+    checkedAt: "2026-12-22",
+    verified: true,
     notes:
-      "TO VERIFY; uses peak rates (off-peak is half: $0.003 hit / $0.15 miss / $0.60 out). No separate cache-write fee or batch discount seen.",
+      "Verified 2026-12-22; uses peak rates (off-peak is half: $0.003 hit / $0.15 miss / $0.60 out). No separate cache-write fee or batch discount on page.",
   },
 
   // ---- Hosted open-weight candidates (Groq) ----

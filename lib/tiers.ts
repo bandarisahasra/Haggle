@@ -193,18 +193,6 @@ export const MODEL_TIERS: Record<ModelId, ModelTierEntry> = {
     note: "Provisional: sources disagree (23 vs 36). Check the leaderboard and fix.",
   },
 
-  // ---- Not recommended (score under 20; excluded from recommendations) ----
-  "mistral-medium-3.5": {
-    modelId: "mistral-medium-3.5",
-    tier: "unrated",
-    status: "not_recommended",
-    indexScore: "about 5",
-    provisional: false,
-    sourceUrl: "https://modelcap.ai/benchmarks/aa-intelligence-index",
-    checkedAt: TIERS_CHECKED_DATE,
-    note: "Not recommended: costs $1.50 / $7.50 but scores very low (under 20).",
-  },
-
   // ---- Not yet sourced (excluded from recommendations) ----
   "gemini-helium": {
     modelId: "gemini-helium",
@@ -241,7 +229,7 @@ export const MODEL_TIERS: Record<ModelId, ModelTierEntry> = {
     tier: "unrated",
     status: "unsourced",
     provisional: true,
-    note: "NOT YET SOURCED: candidate model not yet listed in MODEL_TIERS.md.",
+    note: "NOT YET SOURCED: Mistral mid-tier (replaces removed Mistral Medium 3.5); find it on the Artificial Analysis leaderboard.",
   },
   "llama-3.3-70b-versatile": {
     modelId: "llama-3.3-70b-versatile",
