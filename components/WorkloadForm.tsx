@@ -1,7 +1,7 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { optimizeWorkload, type OptimizationResult } from "@/lib/engine";
 import type { ModelId, ProviderId } from "@/lib/pricing";
 import {
   MAX_WORKLOAD_LINES,
@@ -17,7 +17,6 @@ import {
   getModelsForProvider,
   loadWorkloadLines,
   saveWorkloadLines,
-  toEngineWorkloadLine,
   workloadFormSchema,
   type WorkloadLine,
 } from "@/lib/schema";
@@ -115,9 +114,9 @@ function getBrowserStorage(): Storage | null {
 }
 
 export default function WorkloadForm() {
+  const router = useRouter();
   const [drafts, setDrafts] = useState<WorkloadDraft[]>(createInitialDrafts);
   const [plainEnglish, setPlainEnglish] = useState("");
-  const [result, setResult] = useState<OptimizationResult | null>(null);
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
   // State (not a ref) so the save effect waits until loaded lines commit to React state.
   const [hydrated, setHydrated] = useState(false);
@@ -189,7 +188,6 @@ export default function WorkloadForm() {
   }, [hydrated, validation.data]);
 
   function updateLine(index: number, patch: Partial<WorkloadDraft>) {
-    setResult(null);
     setDrafts((prev) =>
       prev.map((line, i) => (i === index ? { ...line, ...patch } : line))
     );
@@ -205,13 +203,11 @@ export default function WorkloadForm() {
   function handleAddLine() {
     if (drafts.length >= MAX_WORKLOAD_LINES) return;
     const id = `line-${nextIdRef.current++}`;
-    setResult(null);
     setDrafts((prev) => [...prev, lineToDraft(createDefaultWorkloadLine(id))]);
   }
 
   function handleRemoveLine(index: number) {
     if (drafts.length <= 1) return;
-    setResult(null);
     setDrafts((prev) => prev.filter((_, i) => i !== index));
   }
 
@@ -220,15 +216,14 @@ export default function WorkloadForm() {
     nextIdRef.current = 2;
     setDrafts(createInitialDrafts());
     setPlainEnglish("");
-    setResult(null);
     setStorageNotice(null);
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!validation.data) return;
-    const computed = optimizeWorkload(validation.data.map(toEngineWorkloadLine));
-    setResult(computed);
+    saveWorkloadLines(getBrowserStorage(), validation.data);
+    router.push("/results");
   }
 
   const inputBaseClass =
@@ -746,27 +741,6 @@ export default function WorkloadForm() {
           </button>
         </div>
       </form>
-
-      {/* Temporary raw JSON output (replaced by results page next) */}
-      {result && (
-        <section
-          aria-labelledby="raw-output-heading"
-          aria-live="polite"
-          className="rounded-xl border border-zinc-200 bg-zinc-950 p-5 text-zinc-100 shadow-xs sm:p-6"
-        >
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 id="raw-output-heading" className="text-sm font-semibold text-emerald-400">
-              Engine output (raw JSON preview)
-            </h2>
-            <span className="text-xs text-zinc-400">
-              Formatted results view coming next
-            </span>
-          </div>
-          <pre className="max-h-[32rem] overflow-auto rounded-lg bg-zinc-900 p-4 font-mono text-xs leading-relaxed text-zinc-200">
-            <code>{JSON.stringify(result, null, 2)}</code>
-          </pre>
-        </section>
-      )}
     </div>
   );
 }

@@ -1,0 +1,617 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import LeverChart from "@/components/LeverChart";
+import {
+  DEFAULT_ROUTING_EASY_SHARE,
+  optimizeWorkload,
+  type LineOptimizationBreakdown,
+  type OptimizationResult,
+} from "@/lib/engine";
+import { formatNumber, formatPercent, formatUsd } from "@/lib/format";
+import { MODEL_PRICING } from "@/lib/pricing";
+import {
+  PROVIDER_LABELS,
+  QUALITY_REQUIREMENT_LABELS,
+  TASK_TYPE_LABELS,
+  loadWorkloadLines,
+  toEngineWorkloadLine,
+  type WorkloadLine,
+} from "@/lib/schema";
+import { REASONING_EFFORT_NOTE } from "@/lib/tiers";
+
+const HIGH_SAVINGS_THRESHOLD = 1_000;
+const LOW_SAVINGS_THRESHOLD = 50;
+
+function getBrowserStorage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function getRecommendedSummary(line: LineOptimizationBreakdown): string {
+  if (line.modelStrategy === "routing" && line.routedModelId) {
+    const routedName = MODEL_PRICING[line.routedModelId].displayName;
+    return `Route ${formatPercent(line.easyRequestShare)} to ${routedName}, keep ${formatPercent(1 - line.easyRequestShare)} on ${line.currentModelName}`;
+  }
+  if (line.modelStrategy === "downgrade") {
+    const targetName = MODEL_PRICING[line.primaryModelId].displayName;
+    return `Switch to ${targetName}`;
+  }
+  return `Keep ${line.currentModelName}`;
+}
+
+export default function ResultsView() {
+  const [loadedLines, setLoadedLines] = useState<WorkloadLine[] | null>(null);
+  const [loadStatus, setLoadStatus] = useState<
+    "loading" | "ready" | "empty" | "unavailable" | "error"
+  >("loading");
+  const [droppedCount, setDroppedCount] = useState(0);
+
+  const [alertEmail, setAlertEmail] = useState("");
+  const [alertSubmitted, setAlertSubmitted] = useState(false);
+  const [meterlineClicked, setMeterlineClicked] = useState(false);
+
+  useEffect(() => {
+    const loaded = loadWorkloadLines(getBrowserStorage());
+    if (loaded.lines && loaded.lines.length > 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setLoadedLines(loaded.lines);
+      setDroppedCount(loaded.droppedCount);
+      setLoadStatus("ready");
+    } else if (loaded.status === "unavailable") {
+      setLoadStatus("unavailable");
+    } else if (loaded.status === "corrupted" || loaded.status === "invalid") {
+      setLoadStatus("error");
+    } else {
+      setLoadStatus("empty");
+    }
+  }, []);
+
+  const result: OptimizationResult | null = useMemo(() => {
+    if (!loadedLines) return null;
+    return optimizeWorkload(loadedLines.map(toEngineWorkloadLine));
+  }, [loadedLines]);
+
+  function handleAlertSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!alertEmail.trim()) return;
+    setAlertSubmitted(true);
+  }
+
+  if (loadStatus === "loading") {
+    return (
+      <div
+        role="status"
+        className="rounded-xl border border-zinc-200 bg-white p-8 text-center text-sm text-zinc-600 shadow-xs"
+      >
+        Calculating savings from your saved workloads…
+      </div>
+    );
+  }
+
+  if (!result || !loadedLines) {
+    return (
+      <section className="rounded-xl border border-zinc-200 bg-white p-8 text-center shadow-xs">
+        <h1 className="text-xl font-bold text-zinc-900">
+          {loadStatus === "unavailable"
+            ? "Browser storage is unavailable"
+            : loadStatus === "error"
+              ? "Saved workload data couldn't be read"
+              : "No saved workloads yet"}
+        </h1>
+        <p className="mx-auto mt-2 max-w-md text-sm text-zinc-600">
+          {loadStatus === "unavailable"
+            ? "Enable browser storage or enter your workload on the form page to view results."
+            : "Enter at least one workload line on the home page to calculate your savings breakdown."}
+        </p>
+        <Link
+          href="/"
+          className="mt-5 inline-flex items-center justify-center rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
+        >
+          Go to workload form
+        </Link>
+      </section>
+    );
+  }
+
+  const monthlySavings = result.listPriceMonthlySavings;
+  const savingsPercent =
+    result.baselineMonthlySpend > 0
+      ? Math.round((monthlySavings / result.baselineMonthlySpend) * 100)
+      : 0;
+  const isHighSavings = monthlySavings > HIGH_SAVINGS_THRESHOLD;
+  const isLowSavings = monthlySavings < LOW_SAVINGS_THRESHOLD;
+
+  const taskTypesUsed = Array.from(new Set(result.lines.map((l) => l.taskType)));
+
+  return (
+    <div className="space-y-8">
+      {/* Page title + back link */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase">
+            Savings breakdown
+          </p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-zinc-900 sm:text-3xl">
+            Your LLM bill is negotiable.
+          </h1>
+          <p className="mt-1 text-sm text-zinc-600">
+            Based on {result.lines.length} workload{" "}
+            {result.lines.length === 1 ? "line" : "lines"} using published list prices.
+          </p>
+        </div>
+        <Link
+          href="/"
+          className="inline-flex items-center justify-center rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-800 transition hover:bg-zinc-50 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
+        >
+          ← Edit workloads
+        </Link>
+      </div>
+
+      {droppedCount > 0 && (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          {droppedCount} invalid saved {droppedCount === 1 ? "line was" : "lines were"}{" "}
+          skipped when loading your workloads.
+        </div>
+      )}
+
+      {/* Three big headline numbers */}
+      <section aria-label="Headline cost summary">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="rounded-xl border border-zinc-200 bg-white p-6 shadow-xs">
+            <p className="text-sm font-medium text-zinc-600">Current monthly spend</p>
+            <p className="mt-2 text-3xl font-bold tracking-tight text-zinc-900 tabular-nums sm:text-4xl">
+              {formatUsd(result.baselineMonthlySpend)}
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">
+              {formatUsd(result.baselineMonthlySpend * 12)} / year at list prices
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-zinc-200 bg-white p-6 shadow-xs">
+            <p className="text-sm font-medium text-zinc-600">Optimised monthly spend</p>
+            <p className="mt-2 text-3xl font-bold tracking-tight text-emerald-800 tabular-nums sm:text-4xl">
+              {formatUsd(result.optimizedMonthlySpend)}
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">
+              {formatUsd(result.monthlySpendWithCommitted)}/mo with Meterline&apos;s{" "}
+              {formatPercent(result.committedCapacityDiscountRate)} committed discount
+            </p>
+          </div>
+
+          <div className="rounded-xl border-2 border-emerald-700 bg-emerald-50 p-6 shadow-xs">
+            <p className="text-sm font-semibold text-emerald-900">Annual savings</p>
+            <p className="mt-2 text-3xl font-bold tracking-tight text-emerald-900 tabular-nums sm:text-4xl">
+              {formatUsd(result.annualSavings)}
+            </p>
+            <p className="mt-1 text-xs font-medium text-emerald-800">
+              {formatUsd(monthlySavings)}/mo ({savingsPercent}% off list spend)
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* High-savings Meterline offer (> $1,000/month) */}
+      {isHighSavings && (
+        <section
+          aria-labelledby="meterline-offer-heading"
+          className="rounded-xl border border-emerald-800 bg-emerald-950 p-6 text-white shadow-sm sm:p-8"
+        >
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="max-w-2xl">
+              <p className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
+                Meterline Committed Capacity
+              </p>
+              <h2
+                id="meterline-offer-heading"
+                className="mt-1 text-xl font-bold tracking-tight sm:text-2xl"
+              >
+                Capture more with committed capacity
+              </h2>
+              <p className="mt-2 text-sm leading-6 text-emerald-100">
+                You&apos;re already saving {formatUsd(monthlySavings)}/month from model
+                changes, caching, and batching. Meterline&apos;s assumed{" "}
+                {formatPercent(result.committedCapacityDiscountRate)} committed-capacity
+                discount could save an extra{" "}
+                <strong className="font-semibold text-white">
+                  {formatUsd(result.committedCapacityMonthlySavings)}/month
+                </strong>{" "}
+                ({formatUsd(result.committedCapacityMonthlySavings * 12)}/year) on top —
+                bringing total savings to{" "}
+                <strong className="font-semibold text-white">
+                  {formatUsd(result.totalMonthlySavingsWithCommitted)}/month
+                </strong>
+                .
+              </p>
+            </div>
+            <div className="shrink-0">
+              <button
+                type="button"
+                onClick={() => setMeterlineClicked(true)}
+                className="inline-flex w-full items-center justify-center rounded-lg bg-emerald-400 px-5 py-3 text-sm font-semibold text-emerald-950 transition hover:bg-emerald-300 focus:outline-none focus:ring-2 focus:ring-emerald-300 sm:w-auto"
+              >
+                Talk to Meterline
+              </button>
+              {meterlineClicked && (
+                <p
+                  role="status"
+                  className="mt-2 text-center text-xs text-emerald-200 sm:text-right"
+                >
+                  Booking isn&apos;t wired up yet (UI preview only).
+                </p>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Low-savings honest message (< $50/month) */}
+      {isLowSavings && (
+        <section
+          aria-labelledby="efficient-heading"
+          className="rounded-xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-7"
+        >
+          <div className="max-w-2xl">
+            <h2
+              id="efficient-heading"
+              className="text-lg font-bold text-zinc-900 sm:text-xl"
+            >
+              You&apos;re already running efficiently
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-zinc-600">
+              Your estimated list-price savings are{" "}
+              <strong className="font-semibold text-zinc-900">
+                {formatUsd(monthlySavings)}/month
+              </strong>
+              . We won&apos;t invent savings that aren&apos;t there. Leave your email and
+              we&apos;ll let you know when providers cut prices for your stack.
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleAlertSubmit}
+            className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end"
+          >
+            <div className="flex-1 sm:max-w-sm">
+              <label
+                htmlFor="price-drop-email"
+                className="block text-sm font-medium text-zinc-700"
+              >
+                Tell me when prices drop for my stack
+              </label>
+              <input
+                id="price-drop-email"
+                type="email"
+                required
+                value={alertEmail}
+                onChange={(e) => {
+                  setAlertEmail(e.target.value);
+                  setAlertSubmitted(false);
+                }}
+                placeholder="you@company.com"
+                className="mt-1 block w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
+              />
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-zinc-700/40"
+            >
+              Notify me
+            </button>
+          </form>
+
+          {alertSubmitted && (
+            <p role="status" className="mt-2 text-xs font-medium text-emerald-800">
+              UI preview only — email signup isn&apos;t connected to a backend yet, so nothing
+              was sent.
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* Savings by lever chart */}
+      <LeverChart
+        savings={result.savingsByLever}
+        committedDiscountRate={result.committedCapacityDiscountRate}
+      />
+
+      {/* Per-line breakdown */}
+      <section aria-labelledby="breakdown-heading" className="space-y-5">
+        <div>
+          <h2 id="breakdown-heading" className="text-xl font-bold text-zinc-900">
+            Per-workload breakdown
+          </h2>
+          <p className="mt-1 text-sm text-zinc-600">
+            Current spend, recommended change, savings by lever, and top three eligible
+            model options for each line.
+          </p>
+        </div>
+
+        {result.lines.map((line, index) => {
+          const sourceLine = loadedLines[index];
+          const title = line.label?.trim() || `Workload ${index + 1}`;
+          const modelLeverSaving = line.savings.downgrade + line.savings.routing;
+          const modelLeverLabel =
+            line.modelStrategy === "routing"
+              ? "Routing"
+              : line.modelStrategy === "downgrade"
+                ? "Downgrade"
+                : "Model change";
+
+          return (
+            <article
+              key={line.lineId}
+              className="rounded-xl border border-zinc-200 bg-white p-5 shadow-xs sm:p-6"
+            >
+              <div className="flex flex-col gap-3 border-b border-zinc-100 pb-4 sm:flex-row sm:items-start sm:justify-between">
+                <div>
+                  <h3 className="text-base font-bold text-zinc-900">{title}</h3>
+                  <p className="mt-0.5 text-xs text-zinc-500">
+                    {formatNumber(sourceLine?.requestsPerMonth ?? 0)} req/mo ·{" "}
+                    {formatNumber(sourceLine?.inputTokensPerRequest ?? 0)} in /{" "}
+                    {formatNumber(sourceLine?.outputTokensPerRequest ?? 0)} out tokens ·{" "}
+                    {TASK_TYPE_LABELS[line.taskType]} ·{" "}
+                    {QUALITY_REQUIREMENT_LABELS[line.qualityRequirement]}
+                  </p>
+                </div>
+                <div className="shrink-0 text-left sm:text-right">
+                  <p className="text-xs font-medium text-zinc-500">List-price savings</p>
+                  <p className="text-lg font-bold text-emerald-800 tabular-nums">
+                    {formatUsd(line.listPriceMonthlySavings)}/mo
+                  </p>
+                </div>
+              </div>
+
+              {/* Current -> Recommended -> Savings summary */}
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-lg bg-zinc-50 p-3.5">
+                  <p className="text-xs font-medium text-zinc-500">Current</p>
+                  <p className="mt-1 text-sm font-semibold text-zinc-900">
+                    {line.currentModelName}
+                  </p>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-zinc-800 tabular-nums">
+                    {formatUsd(line.baselineMonthlyCost)}/mo
+                  </p>
+                </div>
+
+                <div className="rounded-lg bg-emerald-50/70 p-3.5">
+                  <p className="text-xs font-medium text-emerald-800">Recommended</p>
+                  <p className="mt-1 text-sm font-semibold text-emerald-950">
+                    {getRecommendedSummary(line)}
+                  </p>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-emerald-900 tabular-nums">
+                    {formatUsd(line.optimizedMonthlyCost)}/mo
+                  </p>
+                </div>
+
+                <div className="rounded-lg bg-zinc-50 p-3.5">
+                  <p className="text-xs font-medium text-zinc-500">Savings by lever</p>
+                  <dl className="mt-1 space-y-0.5 text-xs">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-zinc-600">{modelLeverLabel}</dt>
+                      <dd className="font-mono font-semibold text-zinc-900 tabular-nums">
+                        {formatUsd(modelLeverSaving)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-zinc-600">Caching</dt>
+                      <dd className="font-mono font-semibold text-zinc-900 tabular-nums">
+                        {formatUsd(line.savings.caching)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-zinc-600">Batch</dt>
+                      <dd className="font-mono font-semibold text-zinc-900 tabular-nums">
+                        {formatUsd(line.savings.batch)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-t border-zinc-200 pt-0.5">
+                      <dt className="text-amber-800">
+                        Committed ({formatPercent(result.committedCapacityDiscountRate)})
+                      </dt>
+                      <dd className="font-mono font-semibold text-amber-800 tabular-nums">
+                        {formatUsd(line.savings.committedCapacity)}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-2.5">
+                <p className="text-sm text-zinc-700">
+                  <span className="font-semibold text-zinc-900">Why:</span> {line.reason}
+                  {line.qualityGap && (
+                    <span className="ml-2 inline-flex flex-wrap items-center gap-1.5 align-middle text-xs font-medium text-zinc-800">
+                      <span className="rounded bg-zinc-100 px-2 py-0.5">
+                        {line.qualityGap.fromTier === 1 ||
+                        line.qualityGap.fromTier === 2 ||
+                        line.qualityGap.fromTier === 3
+                          ? `Tier ${line.qualityGap.fromTier} → Tier ${line.qualityGap.toTier}`
+                          : `Unrated → Tier ${line.qualityGap.toTier}`}
+                      </span>
+                      {line.qualityGap.label && (
+                        <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono text-zinc-900">
+                          {line.qualityGap.label}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </p>
+
+                <p className="text-xs text-zinc-500">
+                  Scores assume high reasoning effort.
+                </p>
+
+                {line.qualityGap?.warning && (
+                  <div
+                    role="note"
+                    className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm font-medium text-amber-950"
+                  >
+                    {line.qualityGap.warning}
+                  </div>
+                )}
+
+                {line.largeChangeNotice && (
+                  <div
+                    role="note"
+                    className="rounded-lg border border-amber-400 bg-amber-100/70 px-3.5 py-2.5 text-sm font-medium text-amber-950"
+                  >
+                    {line.largeChangeNotice}
+                  </div>
+                )}
+              </div>
+
+              {/* Top 3 model options comparison */}
+              {line.topOptions.length > 0 && (
+                <div className="mt-5">
+                  <h4 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">
+                    Top {line.topOptions.length} eligible model{" "}
+                    {line.topOptions.length === 1 ? "option" : "options"} (list price,
+                    before caching &amp; batch)
+                  </h4>
+                  <p className="mt-0.5 mb-2 text-xs text-zinc-500">
+                    {line.topOptionsRankingNote}
+                  </p>
+                  <div className="overflow-x-auto rounded-lg border border-zinc-200">
+                    <table className="w-full min-w-[540px] border-collapse text-left text-sm">
+                      <thead className="bg-zinc-50 text-xs font-semibold text-zinc-600">
+                        <tr>
+                          <th scope="col" className="px-3.5 py-2.5">
+                            Model
+                          </th>
+                          <th scope="col" className="px-3.5 py-2.5">
+                            Quality tier
+                          </th>
+                          <th scope="col" className="px-3.5 py-2.5 text-right">
+                            Monthly cost
+                          </th>
+                          <th scope="col" className="px-3.5 py-2.5">
+                            Trade-off
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100 bg-white">
+                        {line.topOptions.map((opt) => (
+                          <tr
+                            key={opt.modelId}
+                            className={opt.isRecommended ? "bg-emerald-50/40" : undefined}
+                          >
+                            <td className="px-3.5 py-2.5 font-medium text-zinc-900">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{opt.modelName}</span>
+                                {opt.isRecommended && (
+                                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                    Pick
+                                  </span>
+                                )}
+                                {opt.isCurrent && (
+                                  <span className="rounded bg-zinc-200 px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700">
+                                    Current
+                                  </span>
+                                )}
+                                {!opt.pricingVerified && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                                    To verify
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs font-normal text-zinc-500">
+                                {PROVIDER_LABELS[opt.provider]}
+                              </p>
+                            </td>
+                            <td className="px-3.5 py-2.5 whitespace-nowrap text-zinc-700">
+                              Tier {opt.qualityTier}
+                              {opt.indexScore !== undefined && (
+                                <span className="ml-1 text-xs text-zinc-500">
+                                  (index {opt.indexScore})
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-right font-mono font-semibold whitespace-nowrap text-zinc-900 tabular-nums">
+                              {formatUsd(opt.monthlyCost)}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-xs text-zinc-600">
+                              {opt.tradeOff}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </section>
+
+      {/* Assumptions & data caveats */}
+      <section
+        aria-labelledby="assumptions-heading"
+        className="rounded-xl border border-zinc-200 bg-white p-5 shadow-xs sm:p-6"
+      >
+        <h2 id="assumptions-heading" className="text-base font-semibold text-zinc-900">
+          Assumptions &amp; data notes
+        </h2>
+        <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-600">
+          <li>
+            <strong className="font-medium text-zinc-800">Lever order:</strong> Model
+            downgrade <em>or</em> routing (whichever saves more per line, never both), then
+            prompt caching on the chosen model(s), then batch pricing on the post-caching
+            cost.
+          </li>
+          <li>
+            <strong className="font-medium text-zinc-800">Routing split:</strong> Easy
+            request shares assumed per task type:{" "}
+            {taskTypesUsed
+              .map(
+                (t) =>
+                  `${TASK_TYPE_LABELS[t]} ${formatPercent(DEFAULT_ROUTING_EASY_SHARE[t])}`
+              )
+              .join(", ")}
+            .
+          </li>
+          <li>
+            <strong className="font-medium text-zinc-800">Committed capacity:</strong>{" "}
+            Assumes a flat {formatPercent(result.committedCapacityDiscountRate)} Meterline
+            discount applied at the end and reported separately from list-price savings.
+          </li>
+          <li>
+            <strong className="font-medium text-zinc-800">Reasoning effort:</strong>{" "}
+            {REASONING_EFFORT_NOTE}
+          </li>
+          {result.unverifiedModelsUsed.length > 0 && (
+            <li>
+              <strong className="font-medium text-zinc-800">
+                Prices not yet fully verified:
+              </strong>{" "}
+              {result.unverifiedModelsUsed
+                .map((id) => MODEL_PRICING[id].displayName)
+                .join(", ")}
+              . Some batch discounts, long-context output rates, or third-party rates are
+              still marked <code className="font-mono text-xs">TO VERIFY</code> in{" "}
+              <code className="font-mono text-xs">PRICING_SOURCES.md</code>.
+            </li>
+          )}
+          {result.lines.flatMap((line) =>
+            line.assumptions.map((note, idx) => (
+              <li key={`${line.lineId}-${idx}`}>
+                <span className="font-medium text-zinc-800">
+                  {line.label?.trim() || line.lineId}:
+                </span>{" "}
+                {note}
+              </li>
+            ))
+          )}
+        </ul>
+      </section>
+    </div>
+  );
+}

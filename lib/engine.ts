@@ -10,6 +10,7 @@ import {
   getMaxAllowedTier,
   getModelTier,
   isRatedModel,
+  MODEL_TIERS,
   modelMeetsQuality,
   REASONING_EFFORT_NOTE,
   type QualityRequirement,
@@ -22,6 +23,12 @@ export const TOKENS_PER_MILLION = 1_000_000;
 export const MONTHS_PER_YEAR = 12;
 export const COMMITTED_CAPACITY_DISCOUNT = 0.2;
 export const DEFAULT_CACHE_HIT_RATE = 0.9;
+export const INDEX_DROP_WARNING_THRESHOLD = 15;
+export const TOP_OPTIONS_PROXIMITY_THRESHOLD = 20;
+export const LARGE_DOWNGRADE_SAVINGS_RATIO = 0.9;
+export const INDEX_DROP_WARNING_TEXT = "Test on your own prompts before switching.";
+export const LARGE_CHANGE_NOTICE_TEXT =
+  "This is a large change. Run a sample of your real prompts through the new model first.";
 
 /**
  * Default fraction of requests considered "easy" enough to route to a Tier 3
@@ -123,6 +130,37 @@ export interface LeverSavings {
   committedCapacity: number;
 }
 
+export interface QualityGapInfo {
+  fromModelId: ModelId;
+  toModelId: ModelId;
+  fromTier: QualityTier;
+  toTier: RatedQualityTier;
+  fromIndexScore?: number;
+  toIndexScore?: number;
+  /** toIndexScore - fromIndexScore (negative indicates a quality drop). */
+  indexDelta?: number;
+  /** Human-readable gap label, e.g. "Index 65 to 33 (-32 points)". */
+  label?: string;
+  /** True when the index score drops by more than 15 points. */
+  needsPromptTestWarning: boolean;
+  warning?: string;
+}
+
+export interface ModelOption {
+  modelId: ModelId;
+  modelName: string;
+  provider: ProviderId;
+  qualityTier: RatedQualityTier;
+  indexScore?: number;
+  monthlyCost: number;
+  savingsVsCurrent: number;
+  isCurrent: boolean;
+  isRecommended: boolean;
+  pricingVerified: boolean;
+  withinProximity?: boolean;
+  tradeOff: string;
+}
+
 export interface LineOptimizationBreakdown {
   lineId: string;
   label?: string;
@@ -154,9 +192,19 @@ export interface LineOptimizationBreakdown {
   monthlyCostWithCommitted: number;
   /** Total monthly savings including (d) committed-capacity discount. */
   totalMonthlySavingsWithCommitted: number;
+  /** Quality gap details for recommended downgrade or routed switch. */
+  qualityGap?: QualityGapInfo;
+  /** True when downgrade savings exceed 90% of baseline monthly cost. */
+  isLargeDowngrade: boolean;
+  /** Plain warning shown when downgrade savings exceed 90%. */
+  largeChangeNotice?: string;
+  /** Top three rated model options meeting the minimum tier (cost-ranked, preferring <=20 index pts). */
+  topOptions: ModelOption[];
+  /** Explains how topOptions were ranked (e.g. proximity preference). */
+  topOptionsRankingNote: string;
   /** Reason summarizing the Step (a) choice. */
   reason: string;
-  /** Candidate model options evaluated for downgrade/routing comparison. */
+  /** Assumptions and skipped-lever notes for this line. */
   assumptions: string[];
 }
 
@@ -171,6 +219,8 @@ export interface OptimizationResult {
   totalMonthlySavingsWithCommitted: number;
   annualSavingsWithCommitted: number;
   savingsByLever: LeverSavings;
+  /** Unique models referenced in this report whose pricing is not fully verified. */
+  unverifiedModelsUsed: ModelId[];
   lines: LineOptimizationBreakdown[];
   assumptions: string[];
 }
@@ -337,6 +387,53 @@ function compareByCostThenQuality(
     return 1;
   }
   return a.modelId.localeCompare(b.modelId);
+}
+
+function buildOptionTradeOff(params: {
+  model: ModelPricing;
+  tier: RatedQualityTier;
+  currentTier: QualityTier;
+  cost: number;
+  baseCost: number;
+  isCurrent: boolean;
+  isRecommended: boolean;
+}): string {
+  const { model, tier, currentTier, cost, baseCost, isCurrent, isRecommended } = params;
+  const parts: string[] = [];
+
+  if (isCurrent) {
+    parts.push("Current model (no migration needed)");
+  } else if (cost < baseCost - 0.005) {
+    const pct = baseCost > 0 ? Math.round(((baseCost - cost) / baseCost) * 100) : 0;
+    parts.push(`${pct}% cheaper than current`);
+  } else if (cost > baseCost + 0.005) {
+    const pct = baseCost > 0 ? Math.round(((cost - baseCost) / baseCost) * 100) : 0;
+    parts.push(`${pct}% more expensive than current`);
+  } else {
+    parts.push("Same list price as current");
+  }
+
+  if (currentTier === 1 || currentTier === 2 || currentTier === 3) {
+    if (tier > currentTier) {
+      parts.push(`steps down from Tier ${currentTier} to Tier ${tier}`);
+    } else if (tier < currentTier) {
+      parts.push(`upgrades quality from Tier ${currentTier} to Tier ${tier}`);
+    } else if (!isCurrent) {
+      parts.push(`same Tier ${tier} quality band`);
+    }
+  } else {
+    parts.push(`benchmarked Tier ${tier} (current is unrated/not recommended)`);
+  }
+
+  if (isRecommended && !isCurrent) {
+    parts.push("lowest-cost eligible choice");
+  }
+  if (!model.verified) {
+    parts.push("some prices still to verify");
+  }
+
+  const sentence = parts.join("; ");
+  return sentence.charAt(0).toUpperCase() + sentence.slice(1) + ".";
 }
 
 /**
@@ -605,6 +702,123 @@ export function optimizeWorkloadLine(
   const monthlyCostWithCommitted = optimizedMonthlyCost - committedCapacitySaving;
   const totalMonthlySavingsWithCommitted = baseCost - monthlyCostWithCommitted;
 
+  // ---- Quality gap & large-change notice (presentation metadata only; price math unchanged) ----
+  const currentTier = getModelTier(currentModel.id);
+  const currentIndexScore = MODEL_TIERS[currentModel.id].indexScore;
+
+  let qualityGap: QualityGapInfo | undefined;
+  const targetModelId =
+    modelStrategy === "downgrade"
+      ? primaryModelId
+      : modelStrategy === "routing"
+        ? routedModelId
+        : undefined;
+
+  if (targetModelId && targetModelId !== currentModel.id) {
+    const toTierRaw = getModelTier(targetModelId);
+    if (toTierRaw === 1 || toTierRaw === 2 || toTierRaw === 3) {
+      const toIndexScore = MODEL_TIERS[targetModelId].indexScore;
+      let indexDelta: number | undefined;
+      let label: string | undefined;
+      let needsPromptTestWarning = false;
+      let warning: string | undefined;
+
+      if (currentIndexScore !== undefined && toIndexScore !== undefined) {
+        indexDelta = toIndexScore - currentIndexScore;
+        const sign = indexDelta > 0 ? "+" : "";
+        const unit = Math.abs(indexDelta) === 1 ? "point" : "points";
+        label = `Index ${currentIndexScore} to ${toIndexScore} (${sign}${indexDelta} ${unit})`;
+        if (currentIndexScore - toIndexScore > INDEX_DROP_WARNING_THRESHOLD) {
+          needsPromptTestWarning = true;
+          warning = INDEX_DROP_WARNING_TEXT;
+        }
+      }
+
+      qualityGap = {
+        fromModelId: currentModel.id,
+        toModelId: targetModelId,
+        fromTier: currentTier,
+        toTier: toTierRaw,
+        fromIndexScore: currentIndexScore,
+        toIndexScore,
+        indexDelta,
+        label,
+        needsPromptTestWarning,
+        warning,
+      };
+    }
+  }
+
+  const isLargeDowngrade =
+    modelStrategy === "downgrade" &&
+    baseCost > 0 &&
+    chosenDowngradeSaving / baseCost > LARGE_DOWNGRADE_SAVINGS_RATIO;
+  const largeChangeNotice = isLargeDowngrade ? LARGE_CHANGE_NOTICE_TEXT : undefined;
+
+  // ---- Top three eligible model options (rank by cost, preferring <=20 index pts of current) ----
+  let rankedCandidates = downgradeCandidates;
+  let topOptionsRankingNote =
+    "Ranked by lowest list-price cost among eligible models (current model has no index score).";
+
+  if (currentIndexScore !== undefined) {
+    const withinProximity = downgradeCandidates.filter((candidate) => {
+      const score = MODEL_TIERS[candidate.modelId].indexScore;
+      return (
+        score !== undefined &&
+        Math.abs(score - currentIndexScore) <= TOP_OPTIONS_PROXIMITY_THRESHOLD
+      );
+    });
+    const outsideProximity = downgradeCandidates.filter((candidate) => {
+      const score = MODEL_TIERS[candidate.modelId].indexScore;
+      return (
+        score === undefined ||
+        Math.abs(score - currentIndexScore) > TOP_OPTIONS_PROXIMITY_THRESHOLD
+      );
+    });
+
+    if (withinProximity.length > 0) {
+      rankedCandidates = [...withinProximity, ...outsideProximity];
+      topOptionsRankingNote = `Ranked by cost, preferring eligible models within ${TOP_OPTIONS_PROXIMITY_THRESHOLD} index points of ${currentModel.displayName} (Index ${currentIndexScore}) to limit quality drop.`;
+    } else {
+      topOptionsRankingNote = `Ranked by cost among eligible models (none scored within ${TOP_OPTIONS_PROXIMITY_THRESHOLD} index points of ${currentModel.displayName}).`;
+    }
+  }
+
+  const topOptions: ModelOption[] = rankedCandidates.slice(0, 3).map((candidate) => {
+    const isCurrent = candidate.modelId === currentModel.id;
+    const isRecommended =
+      (modelStrategy === "downgrade" && candidate.modelId === primaryModelId) ||
+      (modelStrategy === "none" && isCurrent) ||
+      (modelStrategy === "routing" && candidate.modelId === routedModelId);
+    const candidateScore = MODEL_TIERS[candidate.modelId].indexScore;
+    const withinProximity =
+      currentIndexScore !== undefined && candidateScore !== undefined
+        ? Math.abs(candidateScore - currentIndexScore) <= TOP_OPTIONS_PROXIMITY_THRESHOLD
+        : undefined;
+    return {
+      modelId: candidate.modelId,
+      modelName: candidate.model.displayName,
+      provider: candidate.model.provider,
+      qualityTier: candidate.tier,
+      indexScore: candidateScore,
+      monthlyCost: candidate.cost,
+      savingsVsCurrent: baseCost - candidate.cost,
+      isCurrent,
+      isRecommended,
+      pricingVerified: candidate.model.verified,
+      withinProximity,
+      tradeOff: buildOptionTradeOff({
+        model: candidate.model,
+        tier: candidate.tier,
+        currentTier,
+        cost: candidate.cost,
+        baseCost,
+        isCurrent,
+        isRecommended,
+      }),
+    };
+  });
+
   return {
     lineId: line.id,
     label: line.label,
@@ -632,6 +846,11 @@ export function optimizeWorkloadLine(
     listPriceMonthlySavings,
     monthlyCostWithCommitted,
     totalMonthlySavingsWithCommitted,
+    qualityGap,
+    isLargeDowngrade,
+    largeChangeNotice,
+    topOptions,
+    topOptionsRankingNote,
     reason,
     assumptions,
   };
@@ -688,6 +907,22 @@ export function optimizeWorkload(
     }
   }
 
+  const unverifiedSet = new Set<ModelId>();
+  for (const line of lineResults) {
+    const idsToCheck: ModelId[] = [
+      line.currentModelId,
+      line.primaryModelId,
+      ...(line.routedModelId ? [line.routedModelId] : []),
+      ...line.topOptions.map((opt) => opt.modelId),
+    ];
+    for (const id of idsToCheck) {
+      if (!getModelPricing(id).verified) {
+        unverifiedSet.add(id);
+      }
+    }
+  }
+  const unverifiedModelsUsed = Array.from(unverifiedSet);
+
   return {
     baselineMonthlySpend,
     optimizedMonthlySpend,
@@ -699,6 +934,7 @@ export function optimizeWorkload(
     totalMonthlySavingsWithCommitted,
     annualSavingsWithCommitted: totalMonthlySavingsWithCommitted * MONTHS_PER_YEAR,
     savingsByLever,
+    unverifiedModelsUsed,
     lines: lineResults,
     assumptions,
   };

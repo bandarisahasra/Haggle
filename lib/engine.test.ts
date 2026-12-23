@@ -810,6 +810,153 @@ describe("optimization cost engine (Stage 2)", () => {
     expect(summary.assumptions).toContain(REASONING_EFFORT_NOTE);
   });
 
+  it("returns up to three eligible model options with price, tier, and trade-offs, and tracks unverified pricing", () => {
+    const result = optimizeWorkload(
+      [
+        {
+          id: "frontier-line",
+          modelId: "claude-opus-5-6",
+          requestsPerMonth: 10_000,
+          inputTokensPerRequest: 1_000,
+          outputTokensPerRequest: 500,
+          taskType: "code",
+          qualityRequirement: "must_stay_frontier",
+        },
+        {
+          id: "chat-line",
+          modelId: "gpt-6.3-astra",
+          requestsPerMonth: 10_000,
+          inputTokensPerRequest: 1_000,
+          outputTokensPerRequest: 500,
+          taskType: "chat",
+          qualityRequirement: "cheapest",
+        },
+      ],
+      {
+        allowedModelIds: [
+          "claude-opus-5-6",
+          "gpt-6.3-astra",
+          "gpt-6.2-sol",
+          "gemini-helium",
+          "gemini-4-carbon",
+          "mistral-5-nano",
+          "gpt-6-luna",
+          "gemini-3.5-flash-lite", // not_recommended -> must not appear in topOptions
+          "deepseek-v4-pro", // unrated -> must not appear in topOptions
+        ],
+      }
+    );
+
+    const frontierLine = result.lines[0];
+    expect(frontierLine.topOptions).toHaveLength(3);
+    // Cheapest Tier 1 options: gemini-helium ($52.50), gpt-6.2-sol ($70), claude-opus-5-6 ($140, wins tie as current over gemini-4-carbon)
+    expect(frontierLine.topOptions.map((o) => o.modelId)).toEqual([
+      "gemini-helium",
+      "gpt-6.2-sol",
+      "claude-opus-5-6",
+    ]);
+    expect(frontierLine.topOptions.every((o) => o.qualityTier === 1)).toBe(true);
+    expect(frontierLine.topOptions[0].isRecommended).toBe(true);
+    expect(frontierLine.topOptions[0].tradeOff.length).toBeGreaterThan(10);
+
+    // Unrecommended / unrated models excluded from topOptions
+    const chatLine = result.lines[1];
+    expect(chatLine.topOptions).toHaveLength(3);
+    expect(chatLine.topOptions.map((o) => o.modelId)).not.toContain(
+      "gemini-3.5-flash-lite"
+    );
+    expect(chatLine.topOptions.map((o) => o.modelId)).not.toContain("deepseek-v4-pro");
+
+    // Totals match sum of lines
+    expect(result.baselineMonthlySpend).toBeCloseTo(
+      result.lines.reduce((s, l) => s + l.baselineMonthlyCost, 0),
+      10
+    );
+    expect(result.optimizedMonthlySpend).toBeCloseTo(
+      result.lines.reduce((s, l) => s + l.optimizedMonthlyCost, 0),
+      10
+    );
+    expect(result.annualSavings).toBeCloseTo(result.listPriceMonthlySavings * 12, 10);
+
+    // OpenAI models are not fully verified (batch TO VERIFY)
+    expect(result.unverifiedModelsUsed).toContain("gpt-6.3-astra");
+    expect(result.unverifiedModelsUsed).toContain("gpt-6.2-sol");
+    expect(result.unverifiedModelsUsed).not.toContain("claude-opus-5-6");
+    expect(result.unverifiedModelsUsed).not.toContain("gemini-helium");
+  });
+
+  it("reports quality gap warnings (>15 pt drop), large-change notices (>90% savings), and <=20 pt proximity ranking", () => {
+    // Opus 5.6 (index 65, $4/$20) -> Mistral 5 Nano (index 33, $0.105/$0.30):
+    //   drop = 32 points (>15 => prompt test warning)
+    //   savings ~97.9% (>90% => large change notice)
+    //   topOptions prefers models within 20 points of 65 (score 45..85):
+    //   e.g. gemini-helium (55), gpt-6.2-sol (54), gemini-4-carbon (55), claude-opus-5-6 (65)
+    //   ahead of mistral-5-nano (33) and gpt-6-luna (24).
+    const largeDrop = optimizeWorkloadLine(
+      {
+        id: "big-switch",
+        modelId: "claude-opus-5-6",
+        requestsPerMonth: 100_000,
+        inputTokensPerRequest: 1_000,
+        outputTokensPerRequest: 500,
+        taskType: "chat",
+        qualityRequirement: "cheapest",
+      },
+      {
+        allowedModelIds: [
+          "claude-opus-5-6",
+          "gemini-helium",
+          "gpt-6.2-sol",
+          "claude-sonnet-5-5",
+          "mistral-5-nano",
+          "gpt-6-luna",
+        ],
+      }
+    );
+
+    // Price math unchanged: mistral-5-nano ($255) beats gpt-6-luna ($350) at 1000in/500out
+    expect(largeDrop.modelStrategy).toBe("downgrade");
+    expect(largeDrop.primaryModelId).toBe("mistral-5-nano");
+    expect(largeDrop.qualityGap?.label).toBe("Index 65 to 33 (-32 points)");
+    expect(largeDrop.qualityGap?.needsPromptTestWarning).toBe(true);
+    expect(largeDrop.qualityGap?.warning).toBe("Test on your own prompts before switching.");
+    expect(largeDrop.isLargeDowngrade).toBe(true);
+    expect(largeDrop.largeChangeNotice).toBe(
+      "This is a large change. Run a sample of your real prompts through the new model first."
+    );
+
+    // Top 3 prefers options within 20 index points of 65 (45..85), ranked by cost
+    // (claude-sonnet-5-5 and gpt-6.2-sol tie on price & tier; sorted alphabetically)
+    expect(largeDrop.topOptions.map((o) => o.modelId)).toEqual([
+      "gemini-helium",
+      "claude-sonnet-5-5",
+      "gpt-6.2-sol",
+    ]);
+    expect(largeDrop.topOptions.every((o) => o.withinProximity === true)).toBe(true);
+    expect(largeDrop.topOptionsRankingNote).toContain("within 20 index points");
+
+    // Small drop (<=15 points) and <=90% savings should NOT trigger warnings
+    const smallDrop = optimizeWorkloadLine(
+      {
+        id: "small-switch",
+        modelId: "claude-opus-5-6",
+        requestsPerMonth: 10_000,
+        inputTokensPerRequest: 1_000,
+        outputTokensPerRequest: 500,
+        taskType: "code",
+        qualityRequirement: "must_stay_frontier",
+      },
+      {
+        allowedModelIds: ["claude-opus-5-6", "gemini-helium"],
+      }
+    );
+    expect(smallDrop.qualityGap?.label).toBe("Index 65 to 55 (-10 points)");
+    expect(smallDrop.qualityGap?.needsPromptTestWarning).toBe(false);
+    expect(smallDrop.qualityGap?.warning).toBeUndefined();
+    expect(smallDrop.isLargeDowngrade).toBe(false);
+    expect(smallDrop.largeChangeNotice).toBeUndefined();
+  });
+
   it("rejects out-of-range share inputs", () => {
     expect(() =>
       optimizeWorkloadLine({
