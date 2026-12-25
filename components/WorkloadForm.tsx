@@ -2,7 +2,18 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ModelId, ProviderId } from "@/lib/pricing";
+import type { IntakeErrorPayload, IntakeSuccessPayload } from "@/lib/intake/handler";
+import {
+  MAX_INTAKE_TEXT_LENGTH,
+  computeAveragesFromMonthlyTotals,
+  intakeLineToDraft,
+  type FieldOrigin,
+  type FieldOrigins,
+  type InferredFieldKey,
+  type MonthlyTokenTotals,
+  type WorkloadDraft,
+} from "@/lib/intake/schema";
+import { MODEL_PRICING, type ModelId, type ProviderId } from "@/lib/pricing";
 import {
   MAX_WORKLOAD_LINES,
   PROVIDER_IDS,
@@ -22,23 +33,15 @@ import {
 } from "@/lib/schema";
 import { getModelTier, type QualityRequirement, type TaskType } from "@/lib/tiers";
 
-/** Raw form state keeps numeric inputs as strings so clearing a field shows a real error. */
-interface WorkloadDraft {
-  id: string;
-  label: string;
-  provider: ProviderId;
-  modelId: ModelId;
-  requestsPerMonth: string;
-  inputTokensPerRequest: string;
-  outputTokensPerRequest: string;
-  taskType: TaskType;
-  qualityRequirement: QualityRequirement;
-  repeatedPrefixPercent: string;
-  batchablePercent: string;
-}
-
 type LineFieldKey = Exclude<keyof WorkloadDraft, "id">;
 type LineErrors = Partial<Record<LineFieldKey, string>>;
+
+const ASSUMED_ZERO_LABEL =
+  "Assumed 0% (not stated), so caching/batch savings are not counted until you enter a value";
+
+const FALLBACK_MESSAGE =
+  "AI intake isn't available right now. Please fill in the form below.";
+const NEEDED_MESSAGE = "Needed before calculating";
 
 function lineToDraft(line: WorkloadLine): WorkloadDraft {
   return {
@@ -91,6 +94,20 @@ function formatTierHint(modelId: ModelId): string {
   return ` (Tier ${tier})`;
 }
 
+function formatMonthlyTotalsNote(totals: MonthlyTokenTotals): string | null {
+  const fmt = (n: number) => n.toLocaleString("en-US");
+  if (totals.input !== null && totals.output !== null) {
+    return `You mentioned about ${fmt(totals.input)} input and ${fmt(totals.output)} output tokens per month.`;
+  }
+  if (totals.input !== null) {
+    return `You mentioned about ${fmt(totals.input)} input tokens per month.`;
+  }
+  if (totals.output !== null) {
+    return `You mentioned about ${fmt(totals.output)} output tokens per month.`;
+  }
+  return null;
+}
+
 function getNextLineNumber(lines: readonly { id: string }[]): number {
   let max = 0;
   for (const line of lines) {
@@ -113,10 +130,43 @@ function getBrowserStorage(): Storage | null {
   }
 }
 
+function FieldBadge({ origin }: { origin?: FieldOrigin }) {
+  if (!origin || origin === "assumed_zero") return null;
+  if (origin === "calculated") {
+    return (
+      <span className="ml-1.5 inline-block rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-medium text-sky-900">
+        calculated from your monthly totals
+      </span>
+    );
+  }
+  return (
+    <span className="ml-1.5 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900">
+      inferred
+    </span>
+  );
+}
+
 export default function WorkloadForm() {
   const router = useRouter();
   const [drafts, setDrafts] = useState<WorkloadDraft[]>(createInitialDrafts);
+  const [originsByLine, setOriginsByLine] = useState<Record<string, FieldOrigins>>({});
+  const [notesByLine, setNotesByLine] = useState<Record<string, string>>({});
+  const [secondaryTasksByLine, setSecondaryTasksByLine] = useState<
+    Record<string, string[]>
+  >({});
+  const [originalModelByLine, setOriginalModelByLine] = useState<
+    Record<string, string>
+  >({});
+  const [suggestedModelByLine, setSuggestedModelByLine] = useState<
+    Record<string, ModelId>
+  >({});
+  const [monthlyTotalsByLine, setMonthlyTotalsByLine] = useState<
+    Record<string, MonthlyTokenTotals>
+  >({});
   const [plainEnglish, setPlainEnglish] = useState("");
+  const [intakeLoading, setIntakeLoading] = useState(false);
+  const [intakeError, setIntakeError] = useState<string | null>(null);
+  const [reviewBanner, setReviewBanner] = useState(false);
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
   // State (not a ref) so the save effect waits until loaded lines commit to React state.
   const [hydrated, setHydrated] = useState(false);
@@ -160,7 +210,11 @@ export default function WorkloadForm() {
           if (field) {
             fieldErrors[idx] = fieldErrors[idx] ?? {};
             if (!fieldErrors[idx][field]) {
-              fieldErrors[idx][field] = issue.message;
+              const rawVal = drafts[idx]?.[field];
+              fieldErrors[idx][field] =
+                typeof rawVal === "string" && rawVal.trim() === ""
+                  ? NEEDED_MESSAGE
+                  : issue.message;
             }
           } else if (!formError) {
             formError = issue.message;
@@ -188,15 +242,71 @@ export default function WorkloadForm() {
   }, [hydrated, validation.data]);
 
   function updateLine(index: number, patch: Partial<WorkloadDraft>) {
+    const targetId = drafts[index]?.id;
     setDrafts((prev) =>
       prev.map((line, i) => (i === index ? { ...line, ...patch } : line))
     );
+    if (targetId) {
+      setOriginsByLine((prev) => {
+        const current = prev[targetId];
+        if (!current) return prev;
+        const nextOrigins: FieldOrigins = { ...current };
+        for (const key of Object.keys(patch) as LineFieldKey[]) {
+          if (key in nextOrigins) {
+            delete nextOrigins[key as InferredFieldKey];
+          }
+        }
+        return { ...prev, [targetId]: nextOrigins };
+      });
+    }
   }
 
-  function handleProviderChange(index: number, provider: ProviderId) {
+  function handleProviderChange(index: number, provider: ProviderId | "") {
+    if (provider === "") {
+      updateLine(index, { provider: "", modelId: "" });
+      return;
+    }
     updateLine(index, {
       provider,
       modelId: getDefaultModelForProvider(provider),
+    });
+  }
+
+  function handleCalculateAveragesFromTotals(index: number, rawRequests?: string) {
+    const draft = drafts[index];
+    if (!draft) return;
+    const totals = monthlyTotalsByLine[draft.id];
+    const reqText = rawRequests ?? draft.requestsPerMonth;
+    const reqs = parseNumericInput(reqText);
+    if (!totals || !Number.isFinite(reqs) || reqs <= 0) return;
+
+    const { inputTokensPerRequest, outputTokensPerRequest } =
+      computeAveragesFromMonthlyTotals(totals, reqs);
+
+    const patch: Partial<WorkloadDraft> = {
+      requestsPerMonth: String(Math.round(reqs)),
+    };
+    const calculatedFields: InferredFieldKey[] = [];
+
+    if (inputTokensPerRequest !== null) {
+      patch.inputTokensPerRequest = String(inputTokensPerRequest);
+      calculatedFields.push("inputTokensPerRequest");
+    }
+    if (outputTokensPerRequest !== null) {
+      patch.outputTokensPerRequest = String(outputTokensPerRequest);
+      calculatedFields.push("outputTokensPerRequest");
+    }
+
+    setDrafts((prev) =>
+      prev.map((line, i) => (i === index ? { ...line, ...patch } : line))
+    );
+    setOriginsByLine((prev) => {
+      const next = { ...(prev[draft.id] ?? {}) };
+      delete next.requestsPerMonth;
+      for (const f of calculatedFields) {
+        next[f] = "calculated";
+      }
+      return { ...prev, [draft.id]: next };
     });
   }
 
@@ -208,15 +318,136 @@ export default function WorkloadForm() {
 
   function handleRemoveLine(index: number) {
     if (drafts.length <= 1) return;
+    const removedId = drafts[index]?.id;
     setDrafts((prev) => prev.filter((_, i) => i !== index));
+    if (removedId) {
+      setOriginsByLine((prev) => {
+        const copy = { ...prev };
+        delete copy[removedId];
+        return copy;
+      });
+      setNotesByLine((prev) => {
+        const copy = { ...prev };
+        delete copy[removedId];
+        return copy;
+      });
+      setSecondaryTasksByLine((prev) => {
+        const copy = { ...prev };
+        delete copy[removedId];
+        return copy;
+      });
+      setOriginalModelByLine((prev) => {
+        const copy = { ...prev };
+        delete copy[removedId];
+        return copy;
+      });
+      setSuggestedModelByLine((prev) => {
+        const copy = { ...prev };
+        delete copy[removedId];
+        return copy;
+      });
+      setMonthlyTotalsByLine((prev) => {
+        const copy = { ...prev };
+        delete copy[removedId];
+        return copy;
+      });
+    }
   }
 
   function handleReset() {
     clearWorkloadLines(getBrowserStorage());
     nextIdRef.current = 2;
     setDrafts(createInitialDrafts());
+    setOriginsByLine({});
+    setNotesByLine({});
+    setSecondaryTasksByLine({});
+    setOriginalModelByLine({});
+    setSuggestedModelByLine({});
+    setMonthlyTotalsByLine({});
     setPlainEnglish("");
+    setIntakeError(null);
+    setReviewBanner(false);
     setStorageNotice(null);
+  }
+
+  async function handleIntakeFill() {
+    const trimmed = plainEnglish.trim();
+    if (!trimmed) {
+      setIntakeError("Enter a short description of your workload first.");
+      return;
+    }
+    if (trimmed.length > MAX_INTAKE_TEXT_LENGTH) {
+      setIntakeError(
+        `Description must be ${MAX_INTAKE_TEXT_LENGTH.toLocaleString("en-US")} characters or fewer.`
+      );
+      return;
+    }
+
+    setIntakeLoading(true);
+    setIntakeError(null);
+    setReviewBanner(false);
+
+    try {
+      const response = await fetch("/api/intake", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: trimmed }),
+      });
+      const json = (await response.json()) as IntakeSuccessPayload | IntakeErrorPayload;
+      if (!response.ok || !json.ok) {
+        setIntakeError(
+          !json.ok && json.errorCode === "INVALID_INPUT"
+            ? json.message
+            : FALLBACK_MESSAGE
+        );
+        return;
+      }
+
+      const nextDrafts: WorkloadDraft[] = [];
+      const nextOrigins: Record<string, FieldOrigins> = {};
+      const nextNotes: Record<string, string> = {};
+      const nextSecondaryTasks: Record<string, string[]> = {};
+      const nextOrigModel: Record<string, string> = {};
+      const nextSuggestedModel: Record<string, ModelId> = {};
+      const nextMonthlyTotals: Record<string, MonthlyTokenTotals> = {};
+
+      for (const extracted of json.data.lines.slice(0, MAX_WORKLOAD_LINES)) {
+        const id = `line-${nextIdRef.current++}`;
+        const converted = intakeLineToDraft(extracted, id);
+        nextDrafts.push(converted.draft);
+        nextOrigins[id] = converted.origins;
+        if (converted.note) nextNotes[id] = converted.note;
+        if (converted.secondaryTasks.length > 0) {
+          nextSecondaryTasks[id] = converted.secondaryTasks;
+        }
+        if (converted.originalModelText) {
+          nextOrigModel[id] = converted.originalModelText;
+        }
+        if (converted.suggestedModelId) {
+          nextSuggestedModel[id] = converted.suggestedModelId;
+        }
+        if (converted.monthlyTotals) {
+          nextMonthlyTotals[id] = converted.monthlyTotals;
+        }
+      }
+
+      if (nextDrafts.length > 0) {
+        setDrafts(nextDrafts);
+        setOriginsByLine(nextOrigins);
+        setNotesByLine(nextNotes);
+        setSecondaryTasksByLine(nextSecondaryTasks);
+        setOriginalModelByLine(nextOrigModel);
+        setSuggestedModelByLine(nextSuggestedModel);
+        setMonthlyTotalsByLine(nextMonthlyTotals);
+        setReviewBanner(true);
+      } else {
+        setIntakeError(FALLBACK_MESSAGE);
+      }
+    } catch {
+      setIntakeError(FALLBACK_MESSAGE);
+    } finally {
+      setIntakeLoading(false);
+    }
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -229,11 +460,12 @@ export default function WorkloadForm() {
   const inputBaseClass =
     "mt-1 block w-full rounded-lg border bg-white px-3 py-2 text-sm text-zinc-900 shadow-xs transition focus:outline-none focus:ring-2 focus:ring-emerald-600/30";
   const inputValidClass = "border-zinc-300 focus:border-emerald-700";
-  const inputErrorClass = "border-red-500 focus:border-red-600 focus:ring-red-600/20";
+  const inputErrorClass =
+    "border-amber-500 bg-amber-50/40 focus:border-amber-600 focus:ring-amber-600/20";
 
   return (
     <div className="space-y-8">
-      {/* Plain-English intake placeholder (AI part comes later) */}
+      {/* Plain-English intake */}
       <section
         aria-labelledby="intake-heading"
         className="rounded-xl border border-zinc-200 bg-white p-5 shadow-xs sm:p-6"
@@ -246,32 +478,62 @@ export default function WorkloadForm() {
           >
             Or describe your workload in plain English
           </label>
-          <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-medium text-zinc-600">
-            Coming soon
+          <span className="text-xs text-zinc-500 tabular-nums">
+            {plainEnglish.length} / {MAX_INTAKE_TEXT_LENGTH}
           </span>
         </div>
         <textarea
           id="plain-english-intake"
           rows={3}
+          maxLength={MAX_INTAKE_TEXT_LENGTH}
           value={plainEnglish}
-          onChange={(e) => setPlainEnglish(e.target.value)}
+          onChange={(e) => {
+            setPlainEnglish(e.target.value);
+            if (intakeError) setIntakeError(null);
+          }}
           placeholder='e.g. "We run a support bot on Claude Opus, about 40k chats a month with a long system prompt, and a nightly job that tags 200k tickets."'
           aria-describedby="plain-english-help"
           className="mt-3 block w-full rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
         />
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <p id="plain-english-help" className="text-xs text-zinc-600">
-            AI intake is coming soon. For now, fill in your workload lines below.
+            AI extracts structured fields for you to review — all cost math runs locally in
+            code.
           </p>
           <button
             type="button"
-            disabled
-            className="inline-flex cursor-not-allowed items-center justify-center rounded-lg border border-zinc-200 bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-400"
+            onClick={handleIntakeFill}
+            disabled={intakeLoading}
+            className="inline-flex items-center justify-center rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-zinc-700/40 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Fill in for me
+            {intakeLoading ? "Filling in…" : "Fill in for me"}
           </button>
         </div>
+
+        {intakeError && (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm font-medium text-amber-950"
+          >
+            {intakeError}
+          </div>
+        )}
       </section>
+
+      {reviewBanner && (
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-950"
+        >
+          Review these values before calculating. Empty required fields are marked{" "}
+          <span className="font-semibold text-amber-900">{NEEDED_MESSAGE}</span>, and
+          estimated fields clear their{" "}
+          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">
+            inferred
+          </span>{" "}
+          badge when edited.
+        </div>
+      )}
 
       {storageNotice && (
         <div
@@ -319,7 +581,21 @@ export default function WorkloadForm() {
         <div className="space-y-5">
           {drafts.map((line, index) => {
             const errors = validation.fieldErrors[index] ?? {};
-            const models = getModelsForProvider(line.provider);
+            const origins = originsByLine[line.id] ?? {};
+            const intakeNote = notesByLine[line.id];
+            const secondaryTasks = secondaryTasksByLine[line.id] ?? [];
+            const originalModelText = originalModelByLine[line.id];
+            const suggestedModelId = suggestedModelByLine[line.id];
+            const monthlyTotals = monthlyTotalsByLine[line.id];
+            const monthlyTotalsNote = monthlyTotals
+              ? formatMonthlyTotalsNote(monthlyTotals)
+              : null;
+            const parsedRequests = parseNumericInput(line.requestsPerMonth);
+            const canCalculateAverages =
+              Boolean(monthlyTotals) &&
+              Number.isFinite(parsedRequests) &&
+              parsedRequests > 0;
+            const models = line.provider ? getModelsForProvider(line.provider) : [];
             const prefix = `line-${index}`;
 
             return (
@@ -342,6 +618,69 @@ export default function WorkloadForm() {
                     Remove
                   </button>
                 </div>
+
+                {(originalModelText || intakeNote || monthlyTotalsNote) && (
+                  <div className="mb-4 space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs text-zinc-700">
+                    {originalModelText && (
+                      <p>
+                        <strong className="font-semibold text-zinc-900">
+                          You said: {originalModelText}
+                        </strong>
+                        {suggestedModelId && line.modelId === "" && (
+                          <span className="ml-1.5 text-amber-900">
+                            — Closest supported match:{" "}
+                            <strong>{MODEL_PRICING[suggestedModelId].displayName}</strong>.
+                            Select a model below to confirm.
+                          </span>
+                        )}
+                      </p>
+                    )}
+                    {intakeNote && <p>{intakeNote}</p>}
+                    {monthlyTotalsNote && (
+                      <div className="space-y-2 border-t border-zinc-200 pt-2">
+                        <p className="font-medium text-zinc-800">{monthlyTotalsNote}</p>
+                        {!canCalculateAverages ? (
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                            <label
+                              htmlFor={`${prefix}-monthly-helper-reqs`}
+                              className="font-medium text-zinc-900"
+                            >
+                              You gave monthly totals. Roughly how many requests per month
+                              is that?
+                            </label>
+                            <input
+                              id={`${prefix}-monthly-helper-reqs`}
+                              type="number"
+                              inputMode="numeric"
+                              min={1}
+                              step={1}
+                              placeholder="e.g. 10000"
+                              value={line.requestsPerMonth}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                const n = parseNumericInput(val);
+                                if (Number.isFinite(n) && n > 0) {
+                                  handleCalculateAveragesFromTotals(index, val);
+                                } else {
+                                  updateLine(index, { requestsPerMonth: val });
+                                }
+                              }}
+                              className="w-full rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-900 tabular-nums focus:border-sky-700 focus:outline-none focus:ring-2 focus:ring-sky-600/30 sm:w-40"
+                            />
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleCalculateAveragesFromTotals(index)}
+                            className="inline-flex shrink-0 items-center justify-center rounded-md border border-sky-700 bg-white px-2.5 py-1 text-xs font-medium text-sky-900 transition hover:bg-sky-50 focus:outline-none focus:ring-2 focus:ring-sky-600/30"
+                          >
+                            Recalculate per-request averages from monthly totals
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {/* Optional label */}
@@ -366,7 +705,7 @@ export default function WorkloadForm() {
                       <p
                         id={`${prefix}-label-error`}
                         role="alert"
-                        className="mt-1 text-xs font-medium text-red-600"
+                        className="mt-1 text-xs font-medium text-amber-800"
                       >
                         {errors.label}
                       </p>
@@ -380,12 +719,13 @@ export default function WorkloadForm() {
                       className="block text-sm font-medium text-zinc-700"
                     >
                       Provider
+                      <FieldBadge origin={origins.provider} />
                     </label>
                     <select
                       id={`${prefix}-provider`}
                       value={line.provider}
                       onChange={(e) =>
-                        handleProviderChange(index, e.target.value as ProviderId)
+                        handleProviderChange(index, e.target.value as ProviderId | "")
                       }
                       aria-invalid={Boolean(errors.provider)}
                       aria-describedby={
@@ -393,6 +733,7 @@ export default function WorkloadForm() {
                       }
                       className={`${inputBaseClass} ${errors.provider ? inputErrorClass : inputValidClass}`}
                     >
+                      <option value="">Choose a provider…</option>
                       {PROVIDER_IDS.map((providerId) => (
                         <option key={providerId} value={providerId}>
                           {PROVIDER_LABELS[providerId]}
@@ -403,7 +744,7 @@ export default function WorkloadForm() {
                       <p
                         id={`${prefix}-provider-error`}
                         role="alert"
-                        className="mt-1 text-xs font-medium text-red-600"
+                        className="mt-1 text-xs font-medium text-amber-800"
                       >
                         {errors.provider}
                       </p>
@@ -417,17 +758,24 @@ export default function WorkloadForm() {
                       className="block text-sm font-medium text-zinc-700"
                     >
                       Model
+                      <FieldBadge origin={origins.modelId} />
                     </label>
                     <select
                       id={`${prefix}-model`}
                       value={line.modelId}
+                      disabled={!line.provider}
                       onChange={(e) =>
-                        updateLine(index, { modelId: e.target.value as ModelId })
+                        updateLine(index, { modelId: e.target.value as ModelId | "" })
                       }
                       aria-invalid={Boolean(errors.modelId)}
                       aria-describedby={errors.modelId ? `${prefix}-model-error` : undefined}
                       className={`${inputBaseClass} ${errors.modelId ? inputErrorClass : inputValidClass}`}
                     >
+                      <option value="">
+                        {suggestedModelId
+                          ? `Confirm model (suggested: ${MODEL_PRICING[suggestedModelId].displayName})…`
+                          : "Choose a model…"}
+                      </option>
                       {models.map((model) => (
                         <option key={model.id} value={model.id}>
                           {model.displayName}
@@ -440,7 +788,7 @@ export default function WorkloadForm() {
                       <p
                         id={`${prefix}-model-error`}
                         role="alert"
-                        className="mt-1 text-xs font-medium text-red-600"
+                        className="mt-1 text-xs font-medium text-amber-800"
                       >
                         {errors.modelId}
                       </p>
@@ -454,6 +802,7 @@ export default function WorkloadForm() {
                       className="block text-sm font-medium text-zinc-700"
                     >
                       Requests per month
+                      <FieldBadge origin={origins.requestsPerMonth} />
                     </label>
                     <input
                       id={`${prefix}-requests`}
@@ -475,7 +824,7 @@ export default function WorkloadForm() {
                       <p
                         id={`${prefix}-requests-error`}
                         role="alert"
-                        className="mt-1 text-xs font-medium text-red-600"
+                        className="mt-1 text-xs font-medium text-amber-800"
                       >
                         {errors.requestsPerMonth}
                       </p>
@@ -489,6 +838,7 @@ export default function WorkloadForm() {
                       className="block text-sm font-medium text-zinc-700"
                     >
                       Avg input tokens / request
+                      <FieldBadge origin={origins.inputTokensPerRequest} />
                     </label>
                     <input
                       id={`${prefix}-input-tokens`}
@@ -512,7 +862,7 @@ export default function WorkloadForm() {
                       <p
                         id={`${prefix}-input-tokens-error`}
                         role="alert"
-                        className="mt-1 text-xs font-medium text-red-600"
+                        className="mt-1 text-xs font-medium text-amber-800"
                       >
                         {errors.inputTokensPerRequest}
                       </p>
@@ -526,6 +876,7 @@ export default function WorkloadForm() {
                       className="block text-sm font-medium text-zinc-700"
                     >
                       Avg output tokens / request
+                      <FieldBadge origin={origins.outputTokensPerRequest} />
                     </label>
                     <input
                       id={`${prefix}-output-tokens`}
@@ -549,7 +900,7 @@ export default function WorkloadForm() {
                       <p
                         id={`${prefix}-output-tokens-error`}
                         role="alert"
-                        className="mt-1 text-xs font-medium text-red-600"
+                        className="mt-1 text-xs font-medium text-amber-800"
                       >
                         {errors.outputTokensPerRequest}
                       </p>
@@ -563,17 +914,19 @@ export default function WorkloadForm() {
                       className="block text-sm font-medium text-zinc-700"
                     >
                       Task type
+                      <FieldBadge origin={origins.taskType} />
                     </label>
                     <select
                       id={`${prefix}-task`}
                       value={line.taskType}
                       onChange={(e) =>
-                        updateLine(index, { taskType: e.target.value as TaskType })
+                        updateLine(index, { taskType: e.target.value as TaskType | "" })
                       }
                       aria-invalid={Boolean(errors.taskType)}
                       aria-describedby={errors.taskType ? `${prefix}-task-error` : undefined}
                       className={`${inputBaseClass} ${errors.taskType ? inputErrorClass : inputValidClass}`}
                     >
+                      <option value="">Choose a task type…</option>
                       {TASK_TYPES.map((task) => (
                         <option key={task} value={task}>
                           {TASK_TYPE_LABELS[task]}
@@ -584,9 +937,15 @@ export default function WorkloadForm() {
                       <p
                         id={`${prefix}-task-error`}
                         role="alert"
-                        className="mt-1 text-xs font-medium text-red-600"
+                        className="mt-1 text-xs font-medium text-amber-800"
                       >
                         {errors.taskType}
+                      </p>
+                    )}
+                    {secondaryTasks.length > 0 && (
+                      <p className="mt-1 text-xs text-zinc-600">
+                        You also mentioned: {secondaryTasks.join(", ")}. Add a separate
+                        line if these are separate workloads.
                       </p>
                     )}
                   </div>
@@ -598,13 +957,14 @@ export default function WorkloadForm() {
                       className="block text-sm font-medium text-zinc-700"
                     >
                       Quality requirement
+                      <FieldBadge origin={origins.qualityRequirement} />
                     </label>
                     <select
                       id={`${prefix}-quality`}
                       value={line.qualityRequirement}
                       onChange={(e) =>
                         updateLine(index, {
-                          qualityRequirement: e.target.value as QualityRequirement,
+                          qualityRequirement: e.target.value as QualityRequirement | "",
                         })
                       }
                       aria-invalid={Boolean(errors.qualityRequirement)}
@@ -613,6 +973,7 @@ export default function WorkloadForm() {
                       }
                       className={`${inputBaseClass} ${errors.qualityRequirement ? inputErrorClass : inputValidClass}`}
                     >
+                      <option value="">Choose quality requirement…</option>
                       {QUALITY_REQUIREMENTS.map((req) => (
                         <option key={req} value={req}>
                           {QUALITY_REQUIREMENT_LABELS[req]}
@@ -623,7 +984,7 @@ export default function WorkloadForm() {
                       <p
                         id={`${prefix}-quality-error`}
                         role="alert"
-                        className="mt-1 text-xs font-medium text-red-600"
+                        className="mt-1 text-xs font-medium text-amber-800"
                       >
                         {errors.qualityRequirement}
                       </p>
@@ -637,6 +998,7 @@ export default function WorkloadForm() {
                       className="block text-sm font-medium text-zinc-700"
                     >
                       Repeated prefix (%)
+                      <FieldBadge origin={origins.repeatedPrefixPercent} />
                     </label>
                     <input
                       id={`${prefix}-prefix-pct`}
@@ -661,7 +1023,7 @@ export default function WorkloadForm() {
                       <p
                         id={`${prefix}-prefix-pct-error`}
                         role="alert"
-                        className="mt-1 text-xs font-medium text-red-600"
+                        className="mt-1 text-xs font-medium text-amber-800"
                       >
                         {errors.repeatedPrefixPercent}
                       </p>
@@ -670,7 +1032,9 @@ export default function WorkloadForm() {
                         id={`${prefix}-prefix-pct-help`}
                         className="mt-1 text-xs text-zinc-500"
                       >
-                        System prompt or shared context (for caching).
+                        {origins.repeatedPrefixPercent === "assumed_zero"
+                          ? ASSUMED_ZERO_LABEL
+                          : "System prompt or shared context (for caching)."}
                       </p>
                     )}
                   </div>
@@ -682,6 +1046,7 @@ export default function WorkloadForm() {
                       className="block text-sm font-medium text-zinc-700"
                     >
                       Can wait up to 24h (%)
+                      <FieldBadge origin={origins.batchablePercent} />
                     </label>
                     <input
                       id={`${prefix}-batch-pct`}
@@ -706,7 +1071,7 @@ export default function WorkloadForm() {
                       <p
                         id={`${prefix}-batch-pct-error`}
                         role="alert"
-                        className="mt-1 text-xs font-medium text-red-600"
+                        className="mt-1 text-xs font-medium text-amber-800"
                       >
                         {errors.batchablePercent}
                       </p>
@@ -715,7 +1080,9 @@ export default function WorkloadForm() {
                         id={`${prefix}-batch-pct-help`}
                         className="mt-1 text-xs text-zinc-500"
                       >
-                        Share eligible for batch pricing.
+                        {origins.batchablePercent === "assumed_zero"
+                          ? ASSUMED_ZERO_LABEL
+                          : "Share eligible for batch pricing."}
                       </p>
                     )}
                   </div>
@@ -730,7 +1097,7 @@ export default function WorkloadForm() {
           <p className="text-sm text-zinc-600">
             {validation.isValid
               ? `${drafts.length} valid workload ${drafts.length === 1 ? "line" : "lines"} ready. Changes save automatically in your browser.`
-              : "Fix the highlighted fields above to calculate savings."}
+              : "Fill in the fields marked Needed before calculating."}
           </p>
           <button
             type="submit"
