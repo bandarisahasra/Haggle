@@ -18,3 +18,16 @@
 **Learned:** A recommendation can be mathematically correct and still not credible: moving a flagship model to a much weaker one claimed 99% savings, so the page needs to show the quality drop and tell people to test before switching. Saving form state needs care so that loading does not get overwritten by an empty form.
 **Stuck on:** Workload lines disappeared on page reload; I fixed it by [write what actually fixed it, from Antigravity's explanation]. [Interviews: write what is true, for example "I have not yet contacted anyone for the 3 customer conversations" or "I messaged N people and have M replies".]
 **Tomorrow:** Build the plain-English intake with schema validation and a fallback to the manual form, rate limits and a spending cap, and begin the customer conversations if they have not started.
+## Day 4 — 2026-12-24
+**Hours worked:** 2
+**Shipped today:** Started the plain-English intake: set up the Gemini API key, wrote the server route, the Zod schema for the extracted workload and the first prompt. The work stayed on my machine and I committed it the next day. Also committed the Day 3 build log.
+**Learned:** [one true thing, for example: structured JSON from an LLM must still be validated in code before it is used]
+**Stuck on:** The intake route returned 502 errors and the app only showed a generic fallback message, so I could not see the cause until I looked at the server logs. I had not started the customer conversations.
+**Tomorrow:** Fix the intake edge cases, add rate limits and a spending cap, and commit.
+
+## Day 5 — 2026-12-25
+**Hours worked:** 4
+**Shipped today:** Finished and committed the plain-English intake. Every extracted value is marked as stated or inferred. Unsupported models such as GPT-4o keep the user's original text, with a suggested closest match that must be confirmed. Missing numbers stay empty instead of being guessed. Added provider detection in code, a rate limit per IP, a daily spend cap, a kill switch and a 1,500-character input limit. If the AI fails, the manual form still works. Wrote PROMPTS.md.
+**Learned:** The AI must never fill in numbers it cannot know; monthly token totals do not give a request count. Simple rules such as "GPT-4o is an OpenAI model" belong in code, not in the prompt.
+**Stuck on:** The provider field stayed empty for an unsupported model until I moved provider detection into code. [Write the real status of the customer conversations, for example "I sent messages to 10 people on the 25th and have 1 reply".]
+**Tomorrow:** Save reports to a database, build the public share page and the preview image, and set up the email.
