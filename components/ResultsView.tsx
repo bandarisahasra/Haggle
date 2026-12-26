@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import LeverChart from "@/components/LeverChart";
 import {
   DEFAULT_ROUTING_EASY_SHARE,
@@ -11,6 +11,7 @@ import {
 } from "@/lib/engine";
 import { formatNumber, formatPercent, formatUsd } from "@/lib/format";
 import { MODEL_PRICING } from "@/lib/pricing";
+import type { CreateReportError, CreateReportSuccess, PublicReport } from "@/lib/reports";
 import {
   PROVIDER_LABELS,
   QUALITY_REQUIREMENT_LABELS,
@@ -44,18 +45,46 @@ function getRecommendedSummary(line: LineOptimizationBreakdown): string {
   return `Keep ${line.currentModelName}`;
 }
 
-export default function ResultsView() {
-  const [loadedLines, setLoadedLines] = useState<WorkloadLine[] | null>(null);
+interface ResultsViewProps {
+  storageAvailable?: boolean;
+  publicReport?: PublicReport;
+}
+
+export default function ResultsView({
+  storageAvailable = false,
+  publicReport,
+}: ResultsViewProps) {
+  const isPublicShare = Boolean(publicReport);
+  const [loadedLines, setLoadedLines] = useState<WorkloadLine[] | null>(
+    publicReport ? publicReport.workload : null
+  );
   const [loadStatus, setLoadStatus] = useState<
     "loading" | "ready" | "empty" | "unavailable" | "error"
-  >("loading");
+  >(publicReport ? "ready" : "loading");
   const [droppedCount, setDroppedCount] = useState(0);
 
   const [alertEmail, setAlertEmail] = useState("");
   const [alertSubmitted, setAlertSubmitted] = useState(false);
   const [meterlineClicked, setMeterlineClicked] = useState(false);
 
+  const [savingReport, setSavingReport] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (publicReport) {
+      return;
+    }
     const loaded = loadWorkloadLines(getBrowserStorage());
     if (loaded.lines && loaded.lines.length > 0) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -69,12 +98,82 @@ export default function ResultsView() {
     } else {
       setLoadStatus("empty");
     }
-  }, []);
+  }, [publicReport]);
 
   const result: OptimizationResult | null = useMemo(() => {
+    if (publicReport) return publicReport.result;
     if (!loadedLines) return null;
     return optimizeWorkload(loadedLines.map(toEngineWorkloadLine));
-  }, [loadedLines]);
+  }, [publicReport, loadedLines]);
+
+  async function handleSaveReport() {
+    if (!loadedLines || savingReport) return;
+    setSavingReport(true);
+    setSaveError(null);
+    setCopiedLink(false);
+
+    try {
+      const response = await fetch("/api/reports", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ lines: loadedLines }),
+      });
+      const json = (await response.json()) as CreateReportSuccess | CreateReportError;
+      if (!response.ok || !json.ok || !json.url) {
+        setSaveError(
+          !json.ok && json.message
+            ? json.message
+            : "We couldn't save this report. Please try again."
+        );
+        return;
+      }
+      setShareUrl(json.url);
+    } catch {
+      setSaveError("We couldn't save this report. Please try again.");
+    } finally {
+      setSavingReport(false);
+    }
+  }
+
+  async function handleCopyShareLink() {
+    if (!shareUrl) return;
+    let copied = false;
+
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (!copied && typeof document !== "undefined") {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = shareUrl;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setCopiedLink(true);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedLink(false);
+      }, 2_000);
+    }
+  }
 
   function handleAlertSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -134,7 +233,7 @@ export default function ResultsView() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase">
-            Savings breakdown
+            {isPublicShare ? "Shared Haggle report" : "Savings breakdown"}
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-zinc-900 sm:text-3xl">
             Your LLM bill is negotiable.
@@ -148,9 +247,78 @@ export default function ResultsView() {
           href="/"
           className="inline-flex items-center justify-center rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-800 transition hover:bg-zinc-50 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
         >
-          ← Edit workloads
+          {isPublicShare ? "Create your own estimate" : "← Edit workloads"}
         </Link>
       </div>
+
+      {/* Save and share section (local /results view only) */}
+      {!isPublicShare && (
+        <section
+          aria-label="Save and share report"
+          className="rounded-xl border border-zinc-200 bg-white p-5 shadow-xs sm:p-6"
+        >
+          {!storageAvailable ? (
+            <p className="text-sm text-zinc-600">
+              Saving and sharing reports isn&apos;t configured yet (Supabase environment
+              variables are missing). Your results below still work locally.
+            </p>
+          ) : shareUrl ? (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-zinc-900">
+                  Your report is saved and ready to share
+                </p>
+                <p className="mt-0.5 text-xs text-zinc-500">
+                  Public links never include email or company details.
+                </p>
+                <a
+                  href={shareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 inline-block break-all font-mono text-sm font-semibold text-emerald-800 underline decoration-2 underline-offset-4 transition hover:text-emerald-950 focus:outline-none focus:ring-2 focus:ring-emerald-600/40 rounded-xs"
+                >
+                  {shareUrl}
+                </a>
+              </div>
+              <div className="shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopyShareLink}
+                  aria-live="polite"
+                  className="inline-flex items-center justify-center rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
+                >
+                  {copiedLink ? "Copied" : "Copy link"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-sm font-semibold text-zinc-900">
+                  Share this cost breakdown
+                </p>
+                <p className="mt-0.5 text-xs text-zinc-500">
+                  Creates a public URL with models, volumes, and savings (no email or
+                  company).
+                </p>
+                {saveError && (
+                  <p role="alert" className="mt-1.5 text-xs font-medium text-amber-800">
+                    {saveError}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={handleSaveReport}
+                disabled={savingReport}
+                className="inline-flex shrink-0 items-center justify-center rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-zinc-700/40 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {savingReport ? "Saving…" : "Save and share this report"}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
 
       {droppedCount > 0 && (
         <div
@@ -464,6 +632,40 @@ export default function ResultsView() {
                     className="rounded-lg border border-amber-400 bg-amber-100/70 px-3.5 py-2.5 text-sm font-medium text-amber-950"
                   >
                     {line.largeChangeNotice}
+                  </div>
+                )}
+
+                {line.maxSavingsOption && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50/70 p-4">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <p className="text-xs font-semibold tracking-wider text-amber-900 uppercase">
+                        Maximum savings option (larger quality drop)
+                      </p>
+                      <span className="font-mono text-sm font-bold text-amber-950 tabular-nums">
+                        {formatUsd(line.maxSavingsOption.monthlyCost)}/mo (saves{" "}
+                        {formatUsd(line.maxSavingsOption.savingsVsCurrent)}/mo vs
+                        current)
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm font-semibold text-zinc-900">
+                      {line.maxSavingsOption.modelName} (
+                      {PROVIDER_LABELS[line.maxSavingsOption.provider]} · Tier{" "}
+                      {line.maxSavingsOption.qualityTier}
+                      {line.maxSavingsOption.qualityGap?.label
+                        ? ` · ${line.maxSavingsOption.qualityGap.label}`
+                        : ""}
+                      )
+                    </p>
+                    {line.maxSavingsOption.qualityGap?.warning && (
+                      <p className="mt-1.5 text-xs font-medium text-amber-950">
+                        {line.maxSavingsOption.qualityGap.warning}
+                      </p>
+                    )}
+                    {line.maxSavingsOption.largeChangeNotice && (
+                      <p className="mt-1 text-xs font-medium text-amber-950">
+                        {line.maxSavingsOption.largeChangeNotice}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

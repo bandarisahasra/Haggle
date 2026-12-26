@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import ResultsView from "@/components/ResultsView";
+import { isSupabaseConfigured } from "@/lib/reports";
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Savings Results — Haggle",
@@ -9,13 +12,15 @@ export const metadata: Metadata = {
 };
 
 export default function ResultsPage() {
+  const storageAvailable = isSupabaseConfigured();
+
   return (
     <div className="min-h-screen bg-zinc-50">
       <header className="border-b border-zinc-200 bg-white">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4 sm:px-6">
           <Link
             href="/"
-            className="flex items-center gap-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 rounded-lg"
+            className="flex items-center gap-2.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
           >
             <span
               aria-hidden="true"
@@ -34,7 +39,7 @@ export default function ResultsPage() {
       </header>
 
       <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6 sm:py-10">
-        <ResultsView />
+        <ResultsView storageAvailable={storageAvailable} />
       </main>
     </div>
   );

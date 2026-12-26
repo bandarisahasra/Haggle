@@ -429,27 +429,29 @@ describe("optimization cost engine (Stage 2)", () => {
     // Baseline on Opus 5.6: $400 in + $400 out = $800
     expect(result.baselineMonthlyCost).toBeCloseTo(800, 10);
 
-    // Step (a): Downgrade 100% to Haiku 5.5 (tier 2, $20)
+    // Step (a): Opus 5.6 (index 65) -> Sonnet 5.6 (index 59, within 20 pts, $400/mo)
+    // Haiku 5.5 (index 34, 31 pts weaker, $20/mo) is shown separately as maxSavingsOption.
     expect(result.modelStrategy).toBe("downgrade");
-    expect(result.primaryModelId).toBe("claude-haiku-5-5");
-    expect(result.savings.downgrade).toBeCloseTo(780, 10);
+    expect(result.primaryModelId).toBe("claude-sonnet-5-6");
+    expect(result.savings.downgrade).toBeCloseTo(400, 10);
     expect(result.savings.routing).toBe(0);
-    expect(result.costAfterModelStrategy).toBeCloseTo(20, 10);
+    expect(result.costAfterModelStrategy).toBeCloseTo(400, 10);
+    expect(result.maxSavingsOption?.modelId).toBe("claude-haiku-5-5");
 
-    // Step (b): Prompt caching on HAIKU 5.5:
-    //   effective cache rate = 0.9 * $0.01 + 0.1 * $0.125 = $0.0215 / M
-    //   50M prefix tokens * ($0.10 - $0.0215) = $3.925
-    expect(result.savings.caching).toBeCloseTo(3.925, 10);
-    expect(result.costAfterCaching).toBeCloseTo(16.075, 10);
+    // Step (b): Prompt caching on SONNET 5.6 (primary recommendation):
+    //   effective cache rate = 0.9 * $0.10 + 0.1 * $2.50 = $0.34 / M
+    //   50M prefix tokens * ($2.00 - $0.34) = $83.00
+    expect(result.savings.caching).toBeCloseTo(83, 10);
+    expect(result.costAfterCaching).toBeCloseTo(317, 10);
 
-    // Step (c): Batch pricing on POST-CACHING cost ($16.075):
-    //   $16.075 * 0.4 * 0.5 = $3.215
-    expect(result.savings.batch).toBeCloseTo(3.215, 10);
-    expect(result.optimizedMonthlyCost).toBeCloseTo(12.86, 10);
+    // Step (c): Batch pricing on POST-CACHING cost ($317):
+    //   $317 * 0.4 * 0.5 = $63.40
+    expect(result.savings.batch).toBeCloseTo(63.4, 10);
+    expect(result.optimizedMonthlyCost).toBeCloseTo(253.6, 10);
 
-    // Step (d): Flat 20% committed discount applied to post-batch cost ($12.86)
-    expect(result.savings.committedCapacity).toBeCloseTo(2.572, 10);
-    expect(result.monthlyCostWithCommitted).toBeCloseTo(10.288, 10);
+    // Step (d): Flat 20% committed discount applied to post-batch cost ($253.60)
+    expect(result.savings.committedCapacity).toBeCloseTo(50.72, 10);
+    expect(result.monthlyCostWithCommitted).toBeCloseTo(202.88, 10);
 
     const sumListSavings =
       result.savings.downgrade +
@@ -553,7 +555,8 @@ describe("optimization cost engine (Stage 2)", () => {
 
   it("never recommends not_recommended or unrated models as replacements, but allows them as current models", () => {
     // Llama 3.1 8B ($0.05/$0.08, unrated) and Gemini 3.5 Flash-Lite (not_recommended)
-    // must never replace Opus 5.6; Mistral 5 Nano (tier 2, rated) should win.
+    // must never replace Opus 5.6; among rated models, Opus 5.6 (index 65) has no
+    // other model within 20 points here, so it falls back to Mistral 5 Nano (index 33, cheapest eligible).
     const result = optimizeWorkloadLine(
       {
         id: "exclude-unrecommended",
@@ -577,6 +580,7 @@ describe("optimization cost engine (Stage 2)", () => {
 
     expect(result.modelStrategy).toBe("downgrade");
     expect(result.primaryModelId).toBe("mistral-5-nano");
+    expect(result.reason).toContain("No eligible model scored within 20 index points");
     expect(result.routedModelId).toBeUndefined();
 
     // Not-recommended model remains selectable as the user's current model
@@ -885,14 +889,11 @@ describe("optimization cost engine (Stage 2)", () => {
     expect(result.unverifiedModelsUsed).not.toContain("gemini-helium");
   });
 
-  it("reports quality gap warnings (>15 pt drop), large-change notices (>90% savings), and <=20 pt proximity ranking", () => {
-    // Opus 5.6 (index 65, $4/$20) -> Mistral 5 Nano (index 33, $0.105/$0.30):
-    //   drop = 32 points (>15 => prompt test warning)
-    //   savings ~97.9% (>90% => large change notice)
-    //   topOptions prefers models within 20 points of 65 (score 45..85):
-    //   e.g. gemini-helium (55), gpt-6.2-sol (54), gemini-4-carbon (55), claude-opus-5-6 (65)
-    //   ahead of mistral-5-nano (33) and gpt-6-luna (24).
-    const largeDrop = optimizeWorkloadLine(
+  it("makes primary recommendation match topOptions[0] (<=20 index pts) and exposes maxSavingsOption (>20 pts weaker) with warnings", () => {
+    // Case 1: Models within 20 points exist -> primary is cheapest within 20 pts (gemini-helium, index 55, $525/mo)
+    // and matches topOptions[0]. Cheaper >20pt model (mistral-5-nano, index 33, $255/mo) is shown separately
+    // as maxSavingsOption with quality-gap (>15pt) and large-change (>90%) warnings.
+    const withProximity = optimizeWorkloadLine(
       {
         id: "big-switch",
         modelId: "claude-opus-5-6",
@@ -914,47 +915,54 @@ describe("optimization cost engine (Stage 2)", () => {
       }
     );
 
-    // Price math unchanged: mistral-5-nano ($255) beats gpt-6-luna ($350) at 1000in/500out
-    expect(largeDrop.modelStrategy).toBe("downgrade");
-    expect(largeDrop.primaryModelId).toBe("mistral-5-nano");
-    expect(largeDrop.qualityGap?.label).toBe("Index 65 to 33 (-32 points)");
-    expect(largeDrop.qualityGap?.needsPromptTestWarning).toBe(true);
-    expect(largeDrop.qualityGap?.warning).toBe("Test on your own prompts before switching.");
-    expect(largeDrop.isLargeDowngrade).toBe(true);
-    expect(largeDrop.largeChangeNotice).toBe(
+    expect(withProximity.modelStrategy).toBe("downgrade");
+    expect(withProximity.primaryModelId).toBe(withProximity.topOptions[0].modelId);
+    expect(withProximity.primaryModelId).toBe("gemini-helium");
+    expect(withProximity.topOptions[0].isRecommended).toBe(true);
+    expect(withProximity.qualityGap?.label).toBe("Index 65 to 55 (-10 points)");
+    expect(withProximity.qualityGap?.needsPromptTestWarning).toBe(false);
+    expect(withProximity.reason).toContain("within 20 index points");
+
+    // Secondary maximum-savings option (>20 pts weaker) carries the warnings
+    expect(withProximity.maxSavingsOption?.modelId).toBe("mistral-5-nano");
+    expect(withProximity.maxSavingsOption?.qualityGap?.label).toBe(
+      "Index 65 to 33 (-32 points)"
+    );
+    expect(withProximity.maxSavingsOption?.qualityGap?.needsPromptTestWarning).toBe(
+      true
+    );
+    expect(withProximity.maxSavingsOption?.qualityGap?.warning).toBe(
+      "Test on your own prompts before switching."
+    );
+    expect(withProximity.maxSavingsOption?.isLargeDowngrade).toBe(true);
+    expect(withProximity.maxSavingsOption?.largeChangeNotice).toBe(
       "This is a large change. Run a sample of your real prompts through the new model first."
     );
 
-    // Top 3 prefers options within 20 index points of 65 (45..85), ranked by cost
-    // (claude-sonnet-5-5 and gpt-6.2-sol tie on price & tier; sorted alphabetically)
-    expect(largeDrop.topOptions.map((o) => o.modelId)).toEqual([
-      "gemini-helium",
-      "claude-sonnet-5-5",
-      "gpt-6.2-sol",
-    ]);
-    expect(largeDrop.topOptions.every((o) => o.withinProximity === true)).toBe(true);
-    expect(largeDrop.topOptionsRankingNote).toContain("within 20 index points");
-
-    // Small drop (<=15 points) and <=90% savings should NOT trigger warnings
-    const smallDrop = optimizeWorkloadLine(
+    // Case 2: No eligible model within 20 points -> falls back to cheapest eligible and says so
+    const fallbackOnly = optimizeWorkloadLine(
       {
-        id: "small-switch",
+        id: "fallback-switch",
         modelId: "claude-opus-5-6",
-        requestsPerMonth: 10_000,
+        requestsPerMonth: 100_000,
         inputTokensPerRequest: 1_000,
         outputTokensPerRequest: 500,
-        taskType: "code",
-        qualityRequirement: "must_stay_frontier",
+        taskType: "chat",
+        qualityRequirement: "cheapest",
       },
       {
-        allowedModelIds: ["claude-opus-5-6", "gemini-helium"],
+        allowedModelIds: ["claude-opus-5-6", "mistral-5-nano"],
       }
     );
-    expect(smallDrop.qualityGap?.label).toBe("Index 65 to 55 (-10 points)");
-    expect(smallDrop.qualityGap?.needsPromptTestWarning).toBe(false);
-    expect(smallDrop.qualityGap?.warning).toBeUndefined();
-    expect(smallDrop.isLargeDowngrade).toBe(false);
-    expect(smallDrop.largeChangeNotice).toBeUndefined();
+
+    expect(fallbackOnly.primaryModelId).toBe("mistral-5-nano");
+    expect(fallbackOnly.primaryModelId).toBe(fallbackOnly.topOptions[0].modelId);
+    expect(fallbackOnly.reason).toContain("No eligible model scored within 20 index points");
+    expect(fallbackOnly.qualityGap?.warning).toBe(
+      "Test on your own prompts before switching."
+    );
+    expect(fallbackOnly.isLargeDowngrade).toBe(true);
+    expect(fallbackOnly.maxSavingsOption).toBeUndefined();
   });
 
   it("rejects out-of-range share inputs", () => {

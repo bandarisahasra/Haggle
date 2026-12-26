@@ -202,3 +202,48 @@ export function getSharedIntakeLimiter(): InMemoryIntakeLimiter {
   }
   return sharedLimiter;
 }
+
+export const DEFAULT_REPORTS_WINDOW_LIMIT = 10;
+export const DEFAULT_REPORTS_WINDOW_MS = 10 * 60 * 1_000; // 10 minutes
+export const DEFAULT_REPORTS_DAILY_LIMIT = 50;
+
+/**
+ * Per-IP in-memory rate limiter for report creation (POST /api/reports).
+ * Resets on cold starts; shares the same LimitCheckResult shape as intake.
+ */
+export class InMemoryIpRateLimiter {
+  private readonly inner: InMemoryIntakeLimiter;
+
+  constructor(
+    config: {
+      windowLimit?: number;
+      windowMs?: number;
+      dailyLimit?: number;
+    } = {},
+    nowMs = Date.now()
+  ) {
+    this.inner = new InMemoryIntakeLimiter(
+      {
+        ipWindowLimit: config.windowLimit ?? DEFAULT_REPORTS_WINDOW_LIMIT,
+        ipWindowMs: config.windowMs ?? DEFAULT_REPORTS_WINDOW_MS,
+        ipDailyLimit: config.dailyLimit ?? DEFAULT_REPORTS_DAILY_LIMIT,
+        globalDailyCallCap: Number.MAX_SAFE_INTEGER,
+        dailySpendCapUsd: Number.MAX_SAFE_INTEGER,
+      },
+      nowMs
+    );
+  }
+
+  check(ip: string, nowMs = Date.now()): LimitCheckResult {
+    return this.inner.checkAndReserve(ip, nowMs);
+  }
+}
+
+let sharedReportsLimiter: InMemoryIpRateLimiter | null = null;
+
+export function getSharedReportsLimiter(): InMemoryIpRateLimiter {
+  if (!sharedReportsLimiter) {
+    sharedReportsLimiter = new InMemoryIpRateLimiter();
+  }
+  return sharedReportsLimiter;
+}
