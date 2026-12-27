@@ -37,3 +37,9 @@
 **Learned:** A wrong value in an environment variable (a stray path on the Supabase URL) can fail silently, so the app must check the result of every write before showing success. A new database column also needs the API schema cache refreshed before it can be used.
 **Stuck on:** Reports were not saving. I fixed it after checking the key type and finding the extra path on the URL. A database column was missing from the schema cache until I reloaded it. Customer conversations: [write the real status, for example "one conversation done, two more requested"].
 **Tomorrow:** Write the customer conversation file, check Lighthouse results, finish the documents, take screenshots, record the demo video and submit.
+## Day 7 — 2026-12-27
+**Hours worked:** 6 hours
+**Shipped today:** Applied the Haggle logo across the app (header, dark panels, favicon and the share preview image). Audited README, ARCHITECTURE and TESTS against the actual code and fixed what did not match. Filled in the "what I tried that didn't work" section of PROMPTS.md. Took screenshots of the live site, recorded the demo video and added both to the README. Conducted a mock customer interview to practise the questions and understand potential user concerns. Ran final checks on the file list, CI and the live deployment.
+**Learned:** Final documentation and testing are just as important as building the product, especially when preparing a project for submission.
+**Stuck on:** Getting enough genuine customer conversations and incorporating validated feedback before the deadline.
+**Tomorrow:** Submission day. After submitting: verify prices still marked TO VERIFY, choose the open-weight models, move the rate limit and spend cap to the database, and verify the domain for email.
