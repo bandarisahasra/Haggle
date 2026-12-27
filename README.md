@@ -16,7 +16,7 @@ Live app: **[https://meterline-virid.vercel.app](https://meterline-virid.vercel.
 
 ## Demo video
 
-- `[Placeholder: 2-minute walkthrough video link]`
+[Watch the demo video](https://drive.google.com/file/d/1GotuK-fe5mYex1-MCt48iLHOddIYbpB_/view?usp=sharing)
 
 ## Quick start
 
