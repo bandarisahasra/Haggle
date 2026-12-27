@@ -8,9 +8,11 @@ Live app: **[https://meterline-virid.vercel.app](https://meterline-virid.vercel.
 
 ## Screenshots
 
-- `[Placeholder: Home page — Plain-English intake and manual workload form]`
-- `[Placeholder: Results page — Headline savings, lever chart, and per-workload breakdown]`
-- `[Placeholder: Public share page (/r/[slug]) — Shared report with dynamic Open Graph preview]`
+![Workload form](docs/screenshots/home.png)
+![Results with headline numbers](docs/screenshots/results.png)
+![Savings by lever](docs/screenshots/chart.png)
+![Recommendation with quality gap and top three options](docs/screenshots/recommendation.png)
+![Public shared report](docs/screenshots/report.png)
 
 ## Demo video
 
