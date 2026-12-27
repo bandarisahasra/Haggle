@@ -92,4 +92,9 @@ Both Gemini's `responseSchema` (with `responseMimeType: "application/json"`) and
 - **Dual enforcement (Gemini `responseSchema` + Zod `.strict()`):** Gemini's JSON mode prevents formatting drift, while Zod catches semantic errors (like mismatched `provider`/`modelId`, out-of-range percentages, negative counts, or unexpected keys) before anything reaches the form.
 
 ## What I tried that didn't work
+## What I tried that didn't work
+- **Letting the model fill every field.** With the input "I use GPT-4o for approximately 1 million input tokens and 500,000 output tokens per month for chatbot responses, content generation, and summarization.", the text gives monthly totals but no request count. Any request count or per-request average would have been invented. Fix: the prompt returns null for anything that cannot be derived exactly, and marks each value as stated or inferred.
+- **Asking the model to choose the provider.** For an unsupported model, the provider field stayed empty. Fix: the code infers the provider from the model name with a simple rule, because a rule is more reliable than a prompt for this.
+- **Silently replacing an unsupported model.** Mapping GPT-4o to the nearest supported model without saying so hid a real difference. Fix: the original text is kept ("You said: GPT-4o"), the suggestion is marked as inferred, and the user must confirm it.
+- **Splitting one mixed workload into several lines.** The description named chat, content generation and summarisation together. Splitting it would have needed a request count for each, which the user never gave. Fix: one main task type, with the other tasks shown as a note.
 
