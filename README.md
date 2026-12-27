@@ -49,6 +49,7 @@ See [`.env.example`](./.env.example).
 | `GEMINI_API_KEY` | Server-only Google Gemini API key for `/api/intake` |
 | `INTAKE_MODEL` | Gemini model ID for intake (defaults to `gemini-helium`) |
 | `DAILY_LLM_CAP_USD` | Hard daily USD spend cap for `/api/intake` (defaults to `2`) |
+| `DAILY_LLM_CALL_CAP` | Hard daily call cap for `/api/intake` (defaults to `200`) |
 | `INTAKE_ENABLED` | Kill switch for `/api/intake` (`false` disables AI intake) |
 | `SUPABASE_URL` | Supabase project URL (server-only) |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase secret `service_role` key (never a `sb_publishable_` key) |

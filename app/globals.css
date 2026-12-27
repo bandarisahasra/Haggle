@@ -2,12 +2,27 @@
 
 :root {
   --background: #fafafa;
-  --foreground: #18181b;
+  --foreground: #0f2a20;
+  --haggle-ink: #0f2a20;
+  --haggle-accent: #0b7a4f;
+  --haggle-accent-hover: #085e3d;
+  --haggle-dark-bg: #10241d;
+  --haggle-dark-accent: #6ef0b0;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-emerald-50: #edf9f3;
+  --color-emerald-100: #d5f2e3;
+  --color-emerald-200: #aee5ca;
+  --color-emerald-300: #8df4c2;
+  --color-emerald-400: #6ef0b0;
+  --color-emerald-600: #0b7a4f;
+  --color-emerald-700: #0b7a4f;
+  --color-emerald-800: #085e3d;
+  --color-emerald-900: #0f2a20;
+  --color-emerald-950: #10241d;
   --font-sans: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
 }

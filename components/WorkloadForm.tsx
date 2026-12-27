@@ -520,6 +520,14 @@ export default function WorkloadForm() {
         )}
       </section>
 
+      <p
+        role="note"
+        className="rounded-lg border border-zinc-200 bg-zinc-100/80 px-3.5 py-2 text-xs text-zinc-700"
+      >
+        Haggle never asks for API keys or your real prompts. Enter model names and
+        approximate volumes only.
+      </p>
+
       {reviewBanner && (
         <div
           role="status"

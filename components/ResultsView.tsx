@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import LeverChart from "@/components/LeverChart";
+import Logo from "@/components/Logo";
 import {
   DEFAULT_ROUTING_EASY_SHARE,
   optimizeWorkload,
@@ -435,9 +436,12 @@ export default function ResultsView({
         >
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="max-w-2xl">
-              <p className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
-                Meterline Committed Capacity
-              </p>
+              <div className="mb-3 flex flex-wrap items-center gap-3">
+                <Logo variant="dark" size="sm" />
+                <span className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
+                  Meterline Committed Capacity
+                </span>
+              </div>
               <h2
                 id="meterline-offer-heading"
                 className="mt-1 text-xl font-bold tracking-tight sm:text-2xl"
@@ -814,9 +818,12 @@ export default function ResultsView({
 
               {isHighSavings && (
                 <div className="rounded-xl border border-emerald-800 bg-emerald-950 p-5 text-white">
-                  <p className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
-                    Next step for high-volume teams
-                  </p>
+                  <div className="mb-2 flex flex-wrap items-center gap-3">
+                    <Logo variant="dark" size="sm" />
+                    <span className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
+                      Next step for high-volume teams
+                    </span>
+                  </div>
                   <h3 className="mt-1 text-lg font-bold">
                     Book a call with Meterline
                   </h3>

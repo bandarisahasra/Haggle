@@ -23,7 +23,7 @@ flowchart LR
 
 ## Data flow: plain-English input to final report
 
-1. **Plain-English intake (optional):** The visitor types a workload description on `/` (max `1,500` characters) and clicks **Fill in for me**. `POST /api/intake` checks the kill switch (`INTAKE_ENABLED`), per-IP rate limits, daily call cap, and daily USD spend cap, then calls Gemini with `responseMimeType: "application/json"` and `responseSchema`. The response is validated with `intakeOutputSchema` (`.strict()`), missing providers are deterministically inferred from model names (`inferProvider`), and fields are loaded into the review form with `"inferred"` badges.
+1. **Plain-English intake (optional):** The visitor types a workload description on `/` (max `1,500` characters) and clicks **Fill in for me**. `POST /api/intake` checks the kill switch (`INTAKE_ENABLED`), per-IP rate limits, daily call cap, and daily USD spend cap, then calls Gemini with `responseMimeType: "application/json"` and `responseSchema`. `parseIntakeOutput()` deterministically infers or corrects `provider` from `originalModelText` (`inferProvider`) and validates the JSON strictly with `intakeOutputSchema` (`.strict()`); fields are then loaded into the review form with `"inferred"` badges.
 2. **Review & persistence:** The visitor reviews, edits, or confirms any suggested models or monthly-total averages. Valid lines persist in `localStorage` (`meterline:workload-lines:v1`) across reloads.
 3. **Deterministic calculation (`/results`):** On submit, `/results` runs `optimizeWorkload()` locally in TypeScript against `lib/pricing.ts` and `lib/tiers.ts`. No LLM is involved in cost math, tier selection, or recommendations.
 4. **Save & share (`POST /api/reports`):** Clicking **Save and share this report** sends the workload lines to the server, which re-validates with Zod, **recomputes** `optimizeWorkload()` on the server, generates a 12-character `crypto.randomBytes` slug, inserts into `public.reports`, reads back the row, and returns the absolute `/r/[slug]` URL.
@@ -49,7 +49,7 @@ flowchart LR
 
 ## What I would change for 10,000 reports a day
 
-1. **Database-backed rate limiting & spend caps:** Replace `InMemoryIntakeLimiter` / `InMemoryIpRateLimiter` (which reset on serverless cold starts and are per-instance) with a shared Redis (Upstash) or Supabase-backed atomic counter behind the existing `IntakeLimiterStore` interface.
+1. **Database-backed rate limiting & spend caps:** Replace `InMemoryIntakeLimiter` / `InMemoryIpRateLimiter` (which reset on serverless cold starts and are per-instance) with a shared Redis (Upstash) or Supabase-backed atomic counter behind `IntakeLimiterStore` and a shared IP rate-limiter interface.
 2. **Queued email delivery:** Offload Resend calls from the synchronous `POST /api/leads` request path to a background queue with retries and dead-letter handling so email latency or transient provider errors never delay the user response.
 3. **Cached public reports & OG images:** Add `Cache-Control` / ISR caching on `/r/[slug]` and `/r/[slug]/opengraph-image` since saved report snapshots are immutable.
 4. **Database indexes & partitioning:** Add indexes on `reports(created_at)` and `leads(created_at)` for analytics queries and retention/archival jobs.
